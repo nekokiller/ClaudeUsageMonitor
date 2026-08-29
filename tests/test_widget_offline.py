@@ -187,6 +187,20 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(widget.bar_color(85), "#e05656")
         self.assertEqual(widget.bar_color(100), "#e05656")
 
+    def test_clamp_to_screen_leaves_fitting_window_alone(self):
+        self.assertEqual(widget.clamp_to_screen(100, 50, 240, 180, 1920, 1080), (100, 50))
+
+    def test_clamp_to_screen_pulls_back_overflowing_window(self):
+        # 貼在右緣的面板變寬之後，右半邊會超出螢幕 -> 要往左拉回來
+        self.assertEqual(widget.clamp_to_screen(1800, 20, 240, 180, 1920, 1080), (1680, 20))
+        self.assertEqual(widget.clamp_to_screen(100, 1000, 240, 180, 1920, 1080), (100, 900))
+
+    def test_clamp_to_screen_rejects_negative(self):
+        self.assertEqual(widget.clamp_to_screen(-50, -10, 240, 180, 1920, 1080), (0, 0))
+
+    def test_clamp_to_screen_handles_window_larger_than_screen(self):
+        self.assertEqual(widget.clamp_to_screen(10, 10, 3000, 2000, 1920, 1080), (0, 0))
+
     def test_credentials_path_appends_filename(self):
         path = widget.credentials_path_for(os.path.join("C:", "somewhere"))
         self.assertTrue(path.endswith(".credentials.json"))

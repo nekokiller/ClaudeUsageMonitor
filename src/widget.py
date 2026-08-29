@@ -49,6 +49,7 @@ CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 MIN_REFRESH_SECONDS = 60          # 最短允許的更新頻率，避免被限流
 DEFAULT_REFRESH_SECONDS = 180     # 預設每 3 分鐘更新一次
 MAX_BACKOFF_SECONDS = 1800        # 被限流時最長退避到 30 分鐘
+COUNTDOWN_TICK_SECONDS = 60       # 本機重算倒數的頻率（不發任何請求）
 
 # ---------------------------------------------------------------------------
 # 路徑處理：支援直接跑 .py，也支援 PyInstaller 打包後的 .exe
@@ -324,6 +325,7 @@ BG_COLOR = "#1e1f26"
 FG_COLOR = "#e8e8ec"
 DIM_COLOR = "#8a8b96"
 BAR_BG = "#33343d"
+BAR_WIDTH = 80          # 長條圖寬度（px），調小可以讓整個面板變窄
 
 
 def bar_color(pct):
@@ -334,6 +336,17 @@ def bar_color(pct):
     if pct < 85:
         return "#f0ad4e"
     return "#e05656"
+
+
+def clamp_to_screen(x, y, win_w, win_h, screen_w, screen_h):
+    """把視窗左上角座標夾在螢幕範圍內，回傳 (x, y)。
+
+    面板的寬度會在首次查詢完成、倒數文字填進去之後變寬，如果原本就貼在
+    螢幕右緣，變寬後右半邊會被推到畫面外，所以每次更新完都要重夾一次。
+    """
+    x = max(0, min(int(x), max(0, screen_w - win_w)))
+    y = max(0, min(int(y), max(0, screen_h - win_h)))
+    return x, y
 
 
 class UsageWidget:
@@ -374,6 +387,8 @@ class UsageWidget:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.refresh_now()
+        # 倒數只依賴上次查到的 resets_at，可以在本機重算，不需要再打 API
+        self.root.after(COUNTDOWN_TICK_SECONDS * 1000, self._tick_countdown)
 
     # -- 版面 --------------------------------------------------------------
     def _build_ui(self):
@@ -428,7 +443,7 @@ class UsageWidget:
         tag_label.grid(row=row, column=0, sticky="w")
 
         bar_canvas = tk.Canvas(
-            parent, width=110, height=10, bg=BAR_BG, highlightthickness=0
+            parent, width=BAR_WIDTH, height=10, bg=BAR_BG, highlightthickness=0
         )
         bar_canvas.grid(row=row, column=1, sticky="w", padx=(4, 4))
 
@@ -456,16 +471,29 @@ class UsageWidget:
     # -- 視窗位置 / 拖曳 -----------------------------------------------------
     def _place_window(self):
         self.root.update_idletasks()
-        win_w = self.root.winfo_reqwidth()
-        win_h = self.root.winfo_reqheight()
-        screen_w = self.root.winfo_screenwidth()
-
         pos = self.cfg.get("window", {})
         x, y = pos.get("x"), pos.get("y")
         if x is None or y is None:
-            x = screen_w - win_w - 20
+            x = self.root.winfo_screenwidth() - self.root.winfo_reqwidth() - 20
             y = 20
-        self.root.geometry(f"{win_w}x{win_h}+{int(x)}+{int(y)}")
+        # 只指定位置、不指定尺寸，視窗才會跟著內容自動變寬。重置倒數的文字
+        # 是首次查詢完成後才填進去的，一開始就把寬度鎖死會讓它被切掉。
+        self.root.geometry(f"+{int(x)}+{int(y)}")
+
+    def _fit_on_screen(self):
+        """內容變寬之後，確認視窗沒有被推出螢幕邊界。"""
+        self.root.update_idletasks()
+        cur_x, cur_y = self.root.winfo_x(), self.root.winfo_y()
+        x, y = clamp_to_screen(
+            cur_x,
+            cur_y,
+            self.root.winfo_reqwidth(),
+            self.root.winfo_reqheight(),
+            self.root.winfo_screenwidth(),
+            self.root.winfo_screenheight(),
+        )
+        if (x, y) != (cur_x, cur_y):
+            self.root.geometry(f"+{x}+{y}")
 
     def _start_drag(self, event):
         self._drag_data["x"] = event.x
@@ -509,19 +537,34 @@ class UsageWidget:
                 widgets["five_pct"].config(
                     text=f"{state.five_hour:.0f}%" if state.five_hour is not None else "--%"
                 )
-                widgets["five_reset"].config(text=format_countdown(state.five_hour_reset))
-
                 self._draw_bar(widgets["seven_bar"], state.seven_day)
                 widgets["seven_pct"].config(
                     text=f"{state.seven_day:.0f}%" if state.seven_day is not None else "--%"
                 )
-                widgets["seven_reset"].config(text=format_countdown(state.seven_day_reset))
                 widgets["status"].config(text="")
             else:
                 widgets["status"].config(text=state.message or "尚無資料")
 
+        self._render_countdowns()
+        self._fit_on_screen()
+
         interval = self._next_interval()
         self.root.after(interval * 1000, self.refresh_now)
+
+    def _render_countdowns(self):
+        """只重畫倒數文字。純本機計算，不會發出任何網路請求。"""
+        for state in self.states:
+            widgets = self.canvas_widgets.get(state.label)
+            if not widgets or state.status != "ok":
+                continue
+            widgets["five_reset"].config(text=format_countdown(state.five_hour_reset))
+            widgets["seven_reset"].config(text=format_countdown(state.seven_day_reset))
+
+    def _tick_countdown(self):
+        """每分鐘重算一次倒數，跟網路輪詢的週期各自獨立。"""
+        self._render_countdowns()
+        self._fit_on_screen()
+        self.root.after(COUNTDOWN_TICK_SECONDS * 1000, self._tick_countdown)
 
     def _next_interval(self):
         # 固定用設定的間隔喚醒；被限流的帳號會在 _fetch_all 裡自己跳過，
