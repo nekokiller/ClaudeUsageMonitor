@@ -2,8 +2,9 @@
 """
 Claude Usage Widget
 ====================
-一個常駐在螢幕角落的小工具，同時顯示兩個 Claude Pro/Max 帳號的
-5 小時 / 7 天用量百分比。
+一個常駐在螢幕角落的小工具，同時顯示多個 Claude Pro/Max 帳號的
+5 小時 / 7 天用量百分比。帳號數量不限，由 config.json 的 accounts
+陣列決定，面板會依數量自動增減列數。
 
 做法跟 OpenUsage (https://github.com/robinebers/openusage) 一樣：
 讀取 Claude Code CLI 登入後留在本機的 OAuth 憑證檔
@@ -15,8 +16,8 @@ ccusage、claude-usage 等)。
 可能會失效 —— 到時候把視窗顯示的錯誤訊息回報，就可以再調整。
 
 使用前置需求：
-  1. 已安裝 Claude Code CLI，並且用「兩個不同的 CLAUDE_CONFIG_DIR」
-     分別登入你的兩個帳號（詳見 README.md）。
+  1. 已安裝 Claude Code CLI，並且用「各自不同的 CLAUDE_CONFIG_DIR」
+     分別登入你要監看的每個帳號（詳見 README.md）。
   2. Python 3.9+，並執行過 `pip install requests`。
 """
 
@@ -76,11 +77,13 @@ def log(msg):
 
 DEFAULT_CONFIG = {
     "accounts": [
-        # 兩個帳號都用專屬資料夾，不要指向 Claude Code 的預設 .claude ——
+        # 每個帳號都用專屬資料夾，不要指向 Claude Code 的預設 .claude ——
         # 那個資料夾會隨著你切換帳號而變動，而且本工具會把換發後的 token 寫回去。
         # label 留空表示自動用該帳號的 email 與方案別當顯示名稱。
+        # 帳號數量不限，這裡列幾筆面板就顯示幾列；用不到的直接刪掉。
         {"label": "", "config_dir": "%USERPROFILE%\\.claude-account1"},
         {"label": "", "config_dir": "%USERPROFILE%\\.claude-account2"},
+        {"label": "", "config_dir": "%USERPROFILE%\\.claude-account3"},
     ],
     "refresh_interval_seconds": DEFAULT_REFRESH_SECONDS,
     "window": {"x": None, "y": None},
@@ -427,7 +430,7 @@ class UsageWidget:
         self.small_font = tkfont.Font(family="Segoe UI", size=8)
 
         # 一列一個 dict，順序跟 self.states 對齊。早期版本用 label 當 key，
-        # 兩個帳號取同名時會互相覆蓋。
+        # 多個帳號取同名時會互相覆蓋。
         self.row_widgets = []
         self._build_ui()
         self._place_window()

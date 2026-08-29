@@ -7,6 +7,10 @@
     {
       "label": "",
       "config_dir": "%USERPROFILE%\\.claude-account2"
+    },
+    {
+      "label": "",
+      "config_dir": "%USERPROFILE%\\.claude-account3"
     }
   ],
   "refresh_interval_seconds": 180,

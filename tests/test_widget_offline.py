@@ -241,7 +241,7 @@ class TestConfig(WidgetTestCase):
     def test_creates_default_config_when_missing(self):
         cfg = widget.load_config()
         self.assertTrue(os.path.exists(widget.CONFIG_PATH))
-        self.assertEqual(len(cfg["accounts"]), 2)
+        self.assertEqual(len(cfg["accounts"]), 3)
         self.assertEqual(cfg["refresh_interval_seconds"], widget.DEFAULT_REFRESH_SECONDS)
 
     def test_default_config_is_not_shared_mutable_state(self):
@@ -254,16 +254,22 @@ class TestConfig(WidgetTestCase):
 
     def test_default_labels_are_blank_so_they_are_derived(self):
         # 空 label 代表「自動用帳號 email 當顯示名稱」
-        self.assertEqual([a["label"] for a in widget.load_config()["accounts"]], ["", ""])
+        self.assertEqual(
+            [a["label"] for a in widget.load_config()["accounts"]], ["", "", ""]
+        )
 
     def test_default_accounts_avoid_shared_claude_dir(self):
-        # 預設資料夾必須是專屬的 account1 / account2。指向 Claude Code 共用的
+        # 預設資料夾必須都是專屬的 accountN。指向 Claude Code 共用的
         # .claude 會讀到隨時在切換的帳號，而且本工具會把新 token 寫回該檔案。
         dirs = [a["config_dir"] for a in widget.load_config()["accounts"]]
         self.assertNotIn("%USERPROFILE%\\.claude", dirs)
         self.assertEqual(
             dirs,
-            ["%USERPROFILE%\\.claude-account1", "%USERPROFILE%\\.claude-account2"],
+            [
+                "%USERPROFILE%\\.claude-account1",
+                "%USERPROFILE%\\.claude-account2",
+                "%USERPROFILE%\\.claude-account3",
+            ],
         )
 
     def test_fills_in_missing_keys(self):

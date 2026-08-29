@@ -1,7 +1,7 @@
-# Claude Usage Widget（雙帳號額度小工具）
+# Claude Usage Widget（多帳號額度小工具）
 
-常駐在螢幕角落、同時顯示兩個 Claude Pro/Max 帳號「5 小時」與「7 天」
-用量百分比的小工具。原理跟 [OpenUsage](https://github.com/robinebers/openusage)
+常駐在螢幕角落、同時顯示多個 Claude Pro/Max 帳號「5 小時」與「7 天」
+用量百分比的小工具。帳號數量不限，設定檔裡列幾個就顯示幾列。原理跟 [OpenUsage](https://github.com/robinebers/openusage)
 一樣：讀取 Claude Code CLI 登入後留在本機的 OAuth 憑證，呼叫 Anthropic
 內部的用量查詢端點。**這不是官方功能**，是社群（ccusage、claude-usage
 等開源專案）逆向工程整理出來的方式，Anthropic 隨時可能調整格式，
@@ -17,17 +17,17 @@
 npm install -g @anthropic-ai/claude-code
 ```
 
-### 2. 分別登入兩個帳號
+### 2. 分別登入每個帳號
 
 Claude Code 預設把登入憑證存在 `%USERPROFILE%\.claude\.credentials.json`，
-但**兩個帳號都應該用專屬資料夾**，透過環境變數 `CLAUDE_CONFIG_DIR` 指定，
+但**每個帳號都應該用專屬資料夾**，透過環境變數 `CLAUDE_CONFIG_DIR` 指定，
 不要讓這個工具去讀預設的 `.claude`。原因有兩個：
 
 - 你平常直接打 `claude` 時會在預設資料夾裡切換帳號，那裡的憑證屬於誰並不固定。
 - 這個工具在 token 快過期時會把換發後的新 token **寫回**憑證檔，指向共用資料夾
   等於跟 Claude Code 自己搶著寫同一個檔案。
 
-**帳號 A（開一個 cmd 視窗）：**
+**每個帳號各開一個 cmd 視窗**，把結尾的數字換掉就是下一個帳號：
 
 ```
 set CLAUDE_CONFIG_DIR=%USERPROFILE%\.claude-account1
@@ -37,20 +37,21 @@ claude
 跑起來後輸入 `/login`，用第一個帳號完成瀏覽器登入流程。資料夾不存在沒關係，
 Claude Code 會自己建。
 
-**帳號 B（另開一個 cmd 視窗）：**
+第二個帳號另開一個視窗：
 
 ```
 set CLAUDE_CONFIG_DIR=%USERPROFILE%\.claude-account2
 claude
 ```
 
-一樣 `/login`，用第二個帳號登入。
+一樣 `/login`。要監看幾個帳號就重複幾次（`.claude-account3`、`.claude-account4`
+⋯⋯），資料夾名稱可以自己取，只要跟 `config.json` 裡填的一致就行。
 
 > 用 PowerShell 的話，設定環境變數的寫法是
 > `$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE\.claude-account1"`。
 > 環境變數只在該視窗有效，關掉就沒了，不會影響你平常的 `claude`。
 
-> 之後只要這兩組憑證還有效，這個小工具就能一直讀到最新額度，不需要
+> 之後只要這些憑證還有效，這個小工具就能一直讀到最新額度，不需要
 > 你手動切換帳號或開網頁。憑證過期時，工具會自動用 refresh token 換
 > 新的；如果連 refresh 都失敗，畫面上會顯示「請重新登入」，屆時照上面
 > 的方式重新登入一次對應帳號即可。
@@ -76,25 +77,31 @@ pip install -r requirements.txt
 {
   "accounts": [
     { "label": "", "config_dir": "%USERPROFILE%\\.claude-account1" },
-    { "label": "", "config_dir": "%USERPROFILE%\\.claude-account2" }
+    { "label": "", "config_dir": "%USERPROFILE%\\.claude-account2" },
+    { "label": "", "config_dir": "%USERPROFILE%\\.claude-account3" }
   ],
   "refresh_interval_seconds": 180
 }
 ```
+
+- `accounts`：**要監看幾個帳號就列幾筆**，面板會依數量自動增減列數，
+  用不到的直接把那一筆刪掉。改動這裡需要重新啟動小工具才會生效
+  （面板的列是啟動時建好的）。
 
 - `label`：顯示在小工具上的名稱。**留空的話會自動用該帳號的 email 與方案別**，
   例如 `someone@example.com · pro`；email 讀自該資料夾的 `.claude.json`，
   方案別讀自 `.credentials.json`，都是登入後就留在本機的資料，不會額外呼叫 API。
   想自己取名字（例如「公司」「私人」）就直接填進去，填了就以你填的為準。
 - `refresh_interval_seconds`：多久查詢一次，預設 180 秒（3 分鐘）。
-  不建議調到 60 秒以下，太頻繁容易被 Anthropic 限流。
+  不建議調到 60 秒以下，太頻繁容易被 Anthropic 限流。注意這是「每個帳號」
+  各查一次，帳號越多同一輪的請求數越多。
 
 > 面板上顯示 email，但 `widget_debug.log` 只會記錄設定資料夾的名稱
 > （例如 `.claude-account1`），所以 log 可以直接貼給別人看而不會洩漏 email。
 
 ## 執行
 
-雙擊 `run_widget.bat`，螢幕右上角會出現一個深色小面板，顯示兩個帳號的
+雙擊 `run_widget.bat`，螢幕右上角會出現一個深色小面板，依序顯示每個帳號的
 用量長條圖跟重置倒數。
 
 - **拖曳**：直接按住面板拖到你想要的位置，放開後會自動記住，下次啟動

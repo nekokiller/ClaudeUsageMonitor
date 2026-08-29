@@ -99,25 +99,17 @@ py -3 -m unittest discover -s tests -v
 
 ## 4. 確認 Claude Code 登入狀態
 
-確認第一個帳號的憑證檔存在：
+確認 `config.json` 裡每個帳號的憑證檔都存在：
 
 ```powershell
-Test-Path "$env:USERPROFILE\.claude-account1\.credentials.json"
+".claude-account1", ".claude-account2", ".claude-account3" | ForEach-Object {
+    "{0}: {1}" -f $_, (Test-Path "$env:USERPROFILE\$_\.credentials.json")
+}
 ```
 
-確認第二個帳號的憑證檔存在：
+每一行的預期結果均為 `True`。清單請依你實際設定的帳號調整。
 
-```powershell
-Test-Path "$env:USERPROFILE\.claude-account2\.credentials.json"
-```
-
-兩個命令的預期結果均為：
-
-```text
-True
-```
-
-如果第一個帳號尚未登入：
+哪個帳號尚未登入，就用該帳號的資料夾登入一次：
 
 ```powershell
 $env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE\.claude-account1"
@@ -130,14 +122,7 @@ claude
 /login
 ```
 
-如果第二個帳號尚未登入：
-
-```powershell
-$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE\.claude-account2"
-claude
-```
-
-進入 Claude Code 後同樣執行 `/login`。
+其餘帳號重複同樣步驟，只要把 `CLAUDE_CONFIG_DIR` 換成對應的資料夾即可。
 
 ## 5. 建立測試設定
 
@@ -167,6 +152,10 @@ notepad .\config.json
     {
       "label": "",
       "config_dir": "%USERPROFILE%\\.claude-account2"
+    },
+    {
+      "label": "",
+      "config_dir": "%USERPROFILE%\\.claude-account3"
     }
   ],
   "refresh_interval_seconds": 180,
@@ -190,7 +179,7 @@ notepad .\config.json
 ### 預期結果
 
 - 螢幕右上角出現深色小工具。
-- 顯示兩個帳號的名稱。`label` 留空時應顯示該帳號的 email 與方案別
+- 顯示設定檔中每個帳號的名稱。`label` 留空時應顯示該帳號的 email 與方案別
   （例如 `someone@example.com · pro`）；填了 `label` 則顯示填入的字串。
 - 查詢完成後顯示 5 小時及 7 天用量百分比。
 - 顯示對應的重置倒數時間。
@@ -201,23 +190,24 @@ notepad .\config.json
 
 ## 7. 功能測試案例
 
-### TC-01：雙帳號用量查詢
+### TC-01：多帳號用量查詢
 
 **操作步驟：**
 
-1. 使用有效的兩組 Claude Code 憑證啟動程式。
+1. 使用有效的 Claude Code 憑證啟動程式（`config.json` 裡列幾個帳號就準備幾組）。
 2. 等待首次查詢完成。
-3. 查看兩個帳號的顯示內容。
+3. 查看每個帳號的顯示內容。
 4. 如可行，與 Claude 官方介面中的用量數值交叉確認。
 
 **通過條件：**
 
-- 兩個帳號都顯示資料。
-- 兩個帳號的名稱不同，且能對應到正確的 email。
+- 面板的列數等於 `config.json` 中的帳號數。
+- 每個帳號都顯示資料。
+- 每個帳號的名稱不同，且能對應到正確的 email。
 - 5 小時與 7 天百分比不是 `--%`。
 - 百分比介於 0 至 100 之間。
 - 重置倒數格式合理。
-- 兩個帳號不會互相覆蓋資料。
+- 帳號之間不會互相覆蓋資料。
 
 ### TC-02：立即重新整理
 
@@ -230,7 +220,7 @@ notepad .\config.json
 **通過條件：**
 
 - 程式不會停止回應或關閉。
-- 重新整理後仍能顯示兩個帳號資料。
+- 重新整理後仍能顯示所有帳號的資料。
 - 不會產生重複視窗。
 
 請勿快速連續點擊，以免同時產生多個請求或觸發限流。
@@ -473,7 +463,7 @@ dist\widget_debug.log
 - EXE 可正常啟動。
 - 不需要從 repository 根目錄執行。
 - 設定與 log 均建立在 EXE 同一目錄。
-- 兩個帳號都能正常查詢。
+- 所有帳號都能正常查詢。
 - 視窗位置能保存。
 - 複製 `dist` 內容到沒有安裝 Python 的 Windows 測試機後仍可執行。
 
@@ -505,8 +495,8 @@ git status --short
 
 - 離線煙霧測試全數通過。
 - Python 環境與相依套件載入成功。
-- 兩組 Claude Code 憑證均可被找到。
-- 兩個帳號都能取得 5 小時與 7 天用量。
+- 設定檔中每個帳號的 Claude Code 憑證均可被找到。
+- 每個帳號都能取得 5 小時與 7 天用量。
 - 百分比、長條圖及重置倒數顯示合理。
 - 手動重新整理可正常運作。
 - 視窗可拖曳，且位置能跨啟動保存。
@@ -545,9 +535,8 @@ Commit：
 
 [ ] 離線煙霧測試
 [ ] 環境檢查
-[ ] 帳號 A 憑證檢查
-[ ] 帳號 B 憑證檢查
-[ ] 雙帳號用量查詢
+[ ] 各帳號憑證檢查
+[ ] 多帳號用量查詢
 [ ] 手動重新整理
 [ ] 自動更新
 [ ] 視窗拖曳
