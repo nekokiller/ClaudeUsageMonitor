@@ -85,6 +85,9 @@ DEFAULT_CONFIG = {
         {"label": "", "config_dir": "%USERPROFILE%\\.claude-account2"},
         {"label": "", "config_dir": "%USERPROFILE%\\.claude-account3"},
     ],
+    # 「目前使用中」是指 `claude` 這個指令現在會用到的設定資料夾。留 None
+    # 表示自動判斷（環境變數 CLAUDE_CONFIG_DIR，沒設就是預設的 ~/.claude）。
+    "active_config_dir": None,
     "refresh_interval_seconds": DEFAULT_REFRESH_SECONDS,
     "window": {"x": None, "y": None},
 }
@@ -97,6 +100,7 @@ def load_config():
         return json.loads(json.dumps(DEFAULT_CONFIG))
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         cfg = json.load(f)
+    cfg.setdefault("active_config_dir", None)
     cfg.setdefault("refresh_interval_seconds", DEFAULT_REFRESH_SECONDS)
     cfg.setdefault("window", {"x": None, "y": None})
     return cfg
@@ -161,6 +165,81 @@ def account_label(config_dir, override=None):
     return name
 
 
+def default_config_dir():
+    """沒有設 CLAUDE_CONFIG_DIR 時，Claude Code 用的設定資料夾。"""
+    return os.path.expanduser(os.path.join("~", ".claude"))
+
+
+def read_profile_account(profile_path):
+    """從 Claude Code 的 .claude.json 讀出 (accountUuid, emailAddress)。
+
+    讀不到或格式不符就回 (None, None) —— 這只是拿來標示「使用中」，
+    不值得為它讓整個面板掛掉。
+    """
+    try:
+        with open(profile_path, "r", encoding="utf-8") as f:
+            account = json.load(f).get("oauthAccount") or {}
+    except Exception:
+        return None, None
+    if not isinstance(account, dict):
+        return None, None
+    return account.get("accountUuid"), account.get("emailAddress")
+
+
+def read_account_identity(config_dir):
+    """某個設定資料夾裡登入的是誰，回傳 (accountUuid, email)。"""
+    base = os.path.expandvars(os.path.expanduser(config_dir))
+    return read_profile_account(os.path.join(base, ".claude.json"))
+
+
+def resolve_active_config_dir(override=None):
+    """`claude` 指令現在實際會用到的設定資料夾。
+
+    優先序：config.json 的 active_config_dir -> 環境變數 CLAUDE_CONFIG_DIR
+    -> 預設的 ~/.claude。
+    """
+    raw = override or os.environ.get("CLAUDE_CONFIG_DIR")
+    if not raw:
+        return default_config_dir()
+    return os.path.expandvars(os.path.expanduser(raw))
+
+
+def same_path(a, b):
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def active_account_identity(override=None):
+    """目前切換到的是哪個帳號，回傳 (accountUuid, email)。
+
+    有設 CLAUDE_CONFIG_DIR 時，設定檔就在該資料夾底下；沒設的話 Claude Code
+    是把它放在家目錄的 ~/.claude.json，而不是 ~/.claude/.claude.json，所以
+    只有在指向預設資料夾時才多找一次家目錄，避免誤把預設帳號的身分套到
+    其他資料夾上。
+    """
+    base = resolve_active_config_dir(override)
+    identity = read_profile_account(os.path.join(base, ".claude.json"))
+    if identity == (None, None) and same_path(base, default_config_dir()):
+        identity = read_profile_account(
+            os.path.join(os.path.expanduser("~"), ".claude.json")
+        )
+    return identity
+
+
+def identities_match(a, b):
+    """兩組 (accountUuid, email) 是不是同一個帳號。
+
+    uuid 比 email 可靠（改顯示名稱、大小寫都不影響），兩邊都有 uuid 就只看
+    uuid；缺了才退回比 email。兩者都判斷不出來時回 False，寧可不標也不要標錯。
+    """
+    uuid_a, email_a = a
+    uuid_b, email_b = b
+    if uuid_a and uuid_b:
+        return uuid_a == uuid_b
+    if email_a and email_b:
+        return email_a.strip().lower() == email_b.strip().lower()
+    return False
+
+
 def parse_iso(ts):
     if not ts:
         return None
@@ -202,6 +281,10 @@ class AccountState:
         self.log_name = label or os.path.basename(
             os.path.normpath(os.path.expandvars(os.path.expanduser(config_dir)))
         ) or "帳號"
+        # 用來跟「目前使用中」的帳號比對；每輪更新會重讀，因為使用者隨時
+        # 可能在別的視窗 /login 換帳號。
+        self.identity = read_account_identity(config_dir)
+        self.is_active = False
         self.status = "loading"  # loading / ok / relogin / error / rate_limited
         self.five_hour = None    # 0~100
         self.seven_day = None    # 0~100
@@ -385,6 +468,9 @@ FG_COLOR = "#e8e8ec"
 DIM_COLOR = "#8a8b96"
 BAR_BG = "#33343d"
 BAR_WIDTH = 80          # 長條圖寬度（px），調小可以讓整個面板變窄
+ACTIVE_COLOR = "#7aa2f7"     # 使用中帳號的名稱顏色
+ACTIVE_BADGE_BG = "#2b3654"  # 「使用中」小標籤的底色
+ACTIVE_BADGE_TEXT = "● 使用中"
 
 
 def bar_color(pct):
@@ -416,6 +502,10 @@ class UsageWidget:
             for acc in self.cfg.get("accounts", [])
         ]
 
+        # 面板一畫出來就要能標示使用中的帳號，不用等第一次查詢回來
+        self.active_identity = (None, None)
+        self._refresh_active_flags()
+
         self.root = tk.Tk()
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
@@ -433,6 +523,7 @@ class UsageWidget:
         # 多個帳號取同名時會互相覆蓋。
         self.row_widgets = []
         self._build_ui()
+        self._render_active_markers()
         self._place_window()
 
         self._drag_data = {"x": 0, "y": 0}
@@ -462,13 +553,29 @@ class UsageWidget:
         )
         header.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
 
-        row = 1
+        # 只有在「目前使用中的帳號不在監看清單裡」時才顯示，平常收起來
+        self.active_note = tk.Label(
+            outer, text="", font=self.small_font, fg=DIM_COLOR, bg=BG_COLOR
+        )
+        self.active_note.grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        self.active_note.grid_remove()
+
+        row = 2
         for state in self.states:
-            name_label = tk.Label(
-                outer, text=state.display_name, font=self.label_font, fg=FG_COLOR, bg=BG_COLOR
-            )
+            # 名稱跟「使用中」標籤放在同一個 Frame 裡，這樣標籤不會佔到長條圖
+            # 那一欄的格線寬度。
+            name_row = tk.Frame(outer, bg=BG_COLOR)
             # columnspan 要涵蓋整列，否則較長的帳號名稱會把長條圖那一欄撐寬
-            name_label.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 0))
+            name_row.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 0))
+            name_label = tk.Label(
+                name_row, text=state.display_name, font=self.label_font, fg=FG_COLOR, bg=BG_COLOR
+            )
+            name_label.pack(side="left")
+            active_badge = tk.Label(
+                name_row, text=ACTIVE_BADGE_TEXT, font=self.small_font,
+                fg=ACTIVE_COLOR, bg=ACTIVE_BADGE_BG, padx=4,
+            )
+            # 先不 pack，等 _render_active_markers 決定要不要放上去
             row += 1
 
             five_bar, five_pct_label, five_reset_label = self._make_bar_row(outer, row, "5hr")
@@ -484,6 +591,8 @@ class UsageWidget:
             row += 1
 
             self.row_widgets.append({
+                "name": name_label,
+                "badge": active_badge,
                 "five_bar": five_bar,
                 "five_pct": five_pct_label,
                 "five_reset": five_reset_label,
@@ -586,6 +695,9 @@ class UsageWidget:
             if should_skip_fetch(state, now):
                 continue
             update_account(state)
+        # 使用者可能在別的視窗 /login 換帳號，所以每輪都重讀一次；純讀本機
+        # 檔案，不會多發任何請求。
+        self._refresh_active_flags()
         self.root.after(0, self._update_ui)
 
     def _update_ui(self):
@@ -603,11 +715,47 @@ class UsageWidget:
             else:
                 widgets["status"].config(text=state.message or "尚無資料")
 
+        self._render_active_markers()
         self._render_countdowns()
         self._fit_on_screen()
 
         interval = self._next_interval()
         self.root.after(interval * 1000, self.refresh_now)
+
+    def _refresh_active_flags(self):
+        """重新判斷哪一個監看中的帳號，是現在 `claude` 指令會用到的那一個。"""
+        self.active_identity = active_account_identity(self.cfg.get("active_config_dir"))
+        for state in self.states:
+            state.identity = read_account_identity(state.config_dir)
+            state.is_active = identities_match(state.identity, self.active_identity)
+
+    def _render_active_markers(self):
+        """把「使用中」標籤畫到對應的那一列上。"""
+        matched = False
+        for state, widgets in zip(self.states, self.row_widgets):
+            if state.is_active:
+                widgets["name"].config(fg=ACTIVE_COLOR)
+                widgets["badge"].pack(side="left", padx=(6, 0))
+                matched = True
+            else:
+                widgets["name"].config(fg=FG_COLOR)
+                widgets["badge"].pack_forget()
+        self._render_active_note(matched)
+
+    def _render_active_note(self, matched):
+        """切換到的帳號不在監看清單裡時，在標題底下補一行說明。
+
+        沒有這一行的話，畫面上不會有任何標籤，分不出是偵測失敗還是那個
+        帳號根本沒被監看。
+        """
+        email = self.active_identity[1]
+        if matched or not email:
+            self.active_note.grid_remove()
+            return
+        if len(email) > MAX_LABEL_CHARS:
+            email = email[: MAX_LABEL_CHARS - 1] + "…"
+        self.active_note.config(text=f"目前使用中：{email}（未在監看清單）")
+        self.active_note.grid()
 
     def _render_countdowns(self):
         """只重畫倒數文字。純本機計算，不會發出任何網路請求。"""

@@ -80,6 +80,7 @@ pip install -r requirements.txt
     { "label": "", "config_dir": "%USERPROFILE%\\.claude-account2" },
     { "label": "", "config_dir": "%USERPROFILE%\\.claude-account3" }
   ],
+  "active_config_dir": null,
   "refresh_interval_seconds": 180
 }
 ```
@@ -92,6 +93,8 @@ pip install -r requirements.txt
   例如 `someone@example.com · pro`；email 讀自該資料夾的 `.claude.json`，
   方案別讀自 `.credentials.json`，都是登入後就留在本機的資料，不會額外呼叫 API。
   想自己取名字（例如「公司」「私人」）就直接填進去，填了就以你填的為準。
+- `active_config_dir`：判斷「目前使用中」要看哪個設定資料夾，預設 `null`
+  表示自動判斷，通常不用改（見下面的「目前使用中的帳號」）。
 - `refresh_interval_seconds`：多久查詢一次，預設 180 秒（3 分鐘）。
   不建議調到 60 秒以下，太頻繁容易被 Anthropic 限流。注意這是「每個帳號」
   各查一次，帳號越多同一輪的請求數越多。
@@ -107,11 +110,39 @@ pip install -r requirements.txt
 - **拖曳**：直接按住面板拖到你想要的位置，放開後會自動記住，下次啟動
   會出現在同一個位置。
 - **右鍵選單**：可以「立即重新整理」或「結束程式」。
+- **「● 使用中」標籤**：標在你目前切換到的那個帳號上，該帳號的名稱同時會
+  變成藍色，詳見下一節。
 - `run_widget.bat` 會依序找 `.venv\Scripts\pythonw.exe`、
   `.venv\Scripts\python.exe`、`PATH` 上的 `pythonw`、`PATH` 上的 `python`，
   所以如果你在專案根目錄建了 `.venv`，雙擊 BAT 也會用到它。
 - 如果只找得到 `python.exe`（少數精簡安裝會缺 `pythonw.exe`），會多一個
   黑色視窗開著，不影響功能。
+
+## 目前使用中的帳號
+
+你平常直接打 `claude`（沒有另外設 `CLAUDE_CONFIG_DIR`）時，用的是預設資料夾
+`%USERPROFILE%\.claude`，而它的帳號資訊放在**家目錄底下的
+`%USERPROFILE%\.claude.json`**，不是 `%USERPROFILE%\.claude\.claude.json`。
+小工具會讀出那裡的 `oauthAccount`，跟每個監看帳號的 `oauthAccount` 比對，
+在對得上的那一列標上「● 使用中」。
+
+- 比對**優先看 `accountUuid`**，兩邊都沒有才退回比 email（不分大小寫）。
+  兩者都判斷不出來時就不標 —— 寧可不標，也不要標錯。
+- 每次更新（預設 3 分鐘）都會重讀一次，所以你中途在別的視窗 `/login` 換了
+  帳號，面板會自己跟著換。整個判斷只讀本機檔案，不會多打任何 API。
+- 如果目前使用的帳號**不在監看清單裡**，標題底下會出現一行灰字
+  「目前使用中：xxx@xxx（未在監看清單）」，這樣就分得出來是「沒監看」
+  而不是「偵測失敗」。
+
+判斷「哪個資料夾算使用中」的優先序是：`config.json` 的 `active_config_dir`
+→ 環境變數 `CLAUDE_CONFIG_DIR` → 預設的 `%USERPROFILE%\.claude`。只有一種
+情況需要手動填 `active_config_dir`：你是從「已經設好 `CLAUDE_CONFIG_DIR` 的
+視窗」啟動小工具的，這時環境變數會蓋過預設值，標示就會指到那個資料夾去。
+填法：
+
+```json
+  "active_config_dir": "%USERPROFILE%\\.claude"
+```
 
 ## 開機自動啟動（選用）
 
@@ -146,6 +177,9 @@ python -m unittest discover -s tests -v
   跟你登入時設定的 `CLAUDE_CONFIG_DIR` 路徑一致。
 - **面板顯示「請重新登入」**：那個帳號的憑證失效了，照上面步驟 2 用
   對應的 `CLAUDE_CONFIG_DIR` 重新登入一次。
+- **沒有任何一列標「● 使用中」**：先看標題底下有沒有「目前使用中：⋯」那一行。
+  有的話表示偵測正常，只是那個帳號沒被監看；沒有的話就是讀不到帳號資訊，
+  確認你有用預設資料夾登入過，或照上面說明填 `active_config_dir`。
 - **面板顯示「被限流，稍後自動重試」**：屬正常保護機制，工具會自動
   拉長更新間隔並重試，不用理它。
 - 想除錯的話，同資料夾會有 `widget_debug.log`，記錄了每次請求的簡要

@@ -13,6 +13,7 @@
       "config_dir": "%USERPROFILE%\\.claude-account3"
     }
   ],
+  "active_config_dir": null,
   "refresh_interval_seconds": 180,
   "window": {
     "x": null,

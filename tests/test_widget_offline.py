@@ -136,7 +136,8 @@ class WidgetTestCase(unittest.TestCase):
             json.dump({"claudeAiOauth": oauth}, f)
         return config_dir
 
-    def write_profile(self, config_dir, email=None, display_name=None, raw=None):
+    def write_profile(self, config_dir, email=None, display_name=None, raw=None,
+                      account_uuid=None):
         """建立一個假的 <config_dir>/.claude.json，回傳 config_dir。"""
         os.makedirs(config_dir, exist_ok=True)
         path = os.path.join(config_dir, ".claude.json")
@@ -145,6 +146,8 @@ class WidgetTestCase(unittest.TestCase):
                 f.write(raw)
             return config_dir
         account = {}
+        if account_uuid is not None:
+            account["accountUuid"] = account_uuid
         if email is not None:
             account["emailAddress"] = email
         if display_name is not None:
@@ -350,6 +353,140 @@ class TestAccountLabel(WidgetTestCase):
         state = widget.AccountState("主帳號", d)
         self.assertEqual(state.display_name, "主帳號")
         self.assertEqual(state.log_name, "主帳號")
+
+
+# ---------------------------------------------------------------------------
+# 「目前使用中」的帳號判斷
+# ---------------------------------------------------------------------------
+class TestActiveAccount(WidgetTestCase):
+    def setUp(self):
+        super().setUp()
+        # 測試不該讀到跑測試這台機器上真正的 ~/.claude
+        for key in ("CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"):
+            self._patch_env(key)
+        fake_home = os.path.join(self.tmpdir, "home")
+        os.makedirs(fake_home, exist_ok=True)
+        os.environ["HOME"] = fake_home
+        os.environ["USERPROFILE"] = fake_home
+        self.home = fake_home
+
+    def _patch_env(self, key):
+        old = os.environ.get(key)
+        self.addCleanup(
+            lambda k=key, v=old: os.environ.__setitem__(k, v)
+            if v is not None
+            else os.environ.pop(k, None)
+        )
+        os.environ.pop(key, None)
+
+    def write_home_profile(self, **kwargs):
+        """模擬沒設 CLAUDE_CONFIG_DIR 時的 ~/.claude.json（在家目錄，不在 .claude 裡）。"""
+        path = os.path.join(self.home, ".claude.json")
+        account = {}
+        if kwargs.get("account_uuid"):
+            account["accountUuid"] = kwargs["account_uuid"]
+        if kwargs.get("email"):
+            account["emailAddress"] = kwargs["email"]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"oauthAccount": account}, f)
+        return path
+
+    # -- 讀取身分 --------------------------------------------------------
+    def test_read_identity_from_config_dir(self):
+        d = self.write_creds(name="a1")
+        self.write_profile(d, email="a@example.com", account_uuid="uuid-a")
+        self.assertEqual(widget.read_account_identity(d), ("uuid-a", "a@example.com"))
+
+    def test_read_identity_missing_file(self):
+        self.assertEqual(
+            widget.read_account_identity(os.path.join(self.tmpdir, "nope")), (None, None)
+        )
+
+    def test_read_identity_tolerates_malformed_json(self):
+        d = self.write_creds(name="broken2")
+        self.write_profile(d, raw="{ 壞掉的 JSON")
+        self.assertEqual(widget.read_account_identity(d), (None, None))
+
+    def test_read_identity_tolerates_wrong_shape(self):
+        d = os.path.join(self.tmpdir, "weird")
+        self.write_profile(d, raw='{"oauthAccount": "不是物件"}')
+        self.assertEqual(widget.read_account_identity(d), (None, None))
+
+    # -- 使用中的資料夾 ---------------------------------------------------
+    def test_active_dir_defaults_to_home_claude(self):
+        self.assertTrue(
+            widget.same_path(
+                widget.resolve_active_config_dir(), os.path.join(self.home, ".claude")
+            )
+        )
+
+    def test_active_dir_follows_env_var(self):
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmpdir, "envdir")
+        self.assertTrue(
+            widget.same_path(
+                widget.resolve_active_config_dir(), os.path.join(self.tmpdir, "envdir")
+            )
+        )
+
+    def test_config_override_beats_env_var(self):
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmpdir, "envdir")
+        override = os.path.join(self.tmpdir, "chosen")
+        self.assertTrue(
+            widget.same_path(widget.resolve_active_config_dir(override), override)
+        )
+
+    # -- 使用中的身分 -----------------------------------------------------
+    def test_active_identity_falls_back_to_home_profile(self):
+        # 預設資料夾底下只有憑證，帳號資訊在家目錄的 ~/.claude.json
+        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
+        self.write_home_profile(account_uuid="uuid-home", email="home@example.com")
+        self.assertEqual(
+            widget.active_account_identity(), ("uuid-home", "home@example.com")
+        )
+
+    def test_active_identity_prefers_config_dir_profile(self):
+        d = os.path.join(self.home, ".claude")
+        self.write_profile(d, email="inside@example.com", account_uuid="uuid-inside")
+        self.write_home_profile(account_uuid="uuid-home", email="home@example.com")
+        self.assertEqual(
+            widget.active_account_identity(), ("uuid-inside", "inside@example.com")
+        )
+
+    def test_non_default_dir_does_not_borrow_home_profile(self):
+        """指定了別的資料夾卻讀不到，就該回空的，不能拿預設帳號來頂。"""
+        self.write_home_profile(account_uuid="uuid-home", email="home@example.com")
+        override = os.path.join(self.tmpdir, "empty-dir")
+        self.assertEqual(widget.active_account_identity(override), (None, None))
+
+    def test_active_identity_unknown_when_nothing_logged_in(self):
+        self.assertEqual(widget.active_account_identity(), (None, None))
+
+    # -- 比對 -------------------------------------------------------------
+    def test_match_by_uuid(self):
+        self.assertTrue(
+            widget.identities_match(("uuid-a", "a@example.com"), ("uuid-a", "b@example.com"))
+        )
+
+    def test_uuid_mismatch_wins_over_same_email(self):
+        self.assertFalse(
+            widget.identities_match(("uuid-a", "same@example.com"), ("uuid-b", "same@example.com"))
+        )
+
+    def test_match_by_email_when_uuid_missing(self):
+        self.assertTrue(
+            widget.identities_match((None, " Same@Example.com "), ("uuid-b", "same@example.com"))
+        )
+
+    def test_no_match_without_any_identity(self):
+        self.assertFalse(widget.identities_match((None, None), ("uuid-b", "b@example.com")))
+        self.assertFalse(widget.identities_match((None, None), (None, None)))
+
+    def test_state_carries_identity_and_starts_inactive(self):
+        d = self.write_creds(name="a2")
+        self.write_profile(d, email="a@example.com", account_uuid="uuid-a")
+        state = widget.AccountState("", d)
+        self.assertEqual(state.identity, ("uuid-a", "a@example.com"))
+        self.assertFalse(state.is_active)
 
 
 # ---------------------------------------------------------------------------
