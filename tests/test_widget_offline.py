@@ -281,6 +281,8 @@ class TestConfig(WidgetTestCase):
         cfg = widget.load_config()
         self.assertEqual(cfg["refresh_interval_seconds"], widget.DEFAULT_REFRESH_SECONDS)
         self.assertEqual(cfg["window"], {"x": None, "y": None})
+        # 舊的 config.json 沒有這個鍵，要補成「展開」而不是變成 None
+        self.assertIs(cfg["collapsed"], False)
 
     def test_save_config_roundtrip(self):
         widget.save_config({"accounts": [], "window": {"x": 12, "y": 34}})
@@ -709,6 +711,48 @@ class TestRefreshLogging(WidgetTestCase):
         widget.refresh_access_token(cred_path, creds)
         expires_at = creds["claudeAiOauth"]["expiresAt"]
         self.assertGreater(expires_at, before_ms + 3599 * 1000)
+
+
+# ---------------------------------------------------------------------------
+# 收合時的標題文字
+# ---------------------------------------------------------------------------
+class TestCollapsedSummary(WidgetTestCase):
+    def make_state(self, is_active, status="ok", five_hour=None):
+        state = widget.AccountState("帳號", os.path.join(self.tmpdir, "nonexistent"))
+        state.is_active = is_active
+        state.status = status
+        state.five_hour = five_hour
+        return state
+
+    def test_shows_active_account_percentage(self):
+        states = [
+            self.make_state(False, five_hour=90),
+            self.make_state(True, five_hour=22.4),
+        ]
+        text, color = widget.collapsed_summary(states)
+        self.assertEqual(text, f"{widget.HEADER_TEXT} 22%")
+        self.assertEqual(color, widget.bar_color(22.4))
+
+    def test_falls_back_when_no_active_account(self):
+        states = [self.make_state(False, five_hour=90)]
+        self.assertEqual(
+            widget.collapsed_summary(states), (f"{widget.HEADER_TEXT} --%", widget.DIM_COLOR)
+        )
+
+    def test_active_account_without_data_shows_placeholder(self):
+        # 使用中的帳號查詢失敗時，不能拿別的帳號的數字頂替
+        states = [
+            self.make_state(False, five_hour=90),
+            self.make_state(True, status="error", five_hour=None),
+        ]
+        self.assertEqual(
+            widget.collapsed_summary(states), (f"{widget.HEADER_TEXT} --%", widget.DIM_COLOR)
+        )
+
+    def test_no_accounts_at_all(self):
+        self.assertEqual(
+            widget.collapsed_summary([]), (f"{widget.HEADER_TEXT} --%", widget.DIM_COLOR)
+        )
 
 
 if __name__ == "__main__":

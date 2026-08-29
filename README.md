@@ -81,7 +81,8 @@ pip install -r requirements.txt
     { "label": "", "config_dir": "%USERPROFILE%\\.claude-account3" }
   ],
   "active_config_dir": null,
-  "refresh_interval_seconds": 180
+  "refresh_interval_seconds": 180,
+  "collapsed": false
 }
 ```
 
@@ -98,6 +99,8 @@ pip install -r requirements.txt
 - `refresh_interval_seconds`：多久查詢一次，預設 180 秒（3 分鐘）。
   不建議調到 60 秒以下，太頻繁容易被 Anthropic 限流。注意這是「每個帳號」
   各查一次，帳號越多同一輪的請求數越多。
+- `collapsed`：面板現在是不是收合狀態。這一欄是程式自己維護的（點標題收合
+  或展開時就會寫回來），下次啟動會沿用，通常不用手動改。
 
 > 面板上顯示 email，但 `widget_debug.log` 只會記錄設定資料夾的名稱
 > （例如 `.claude-account1`），所以 log 可以直接貼給別人看而不會洩漏 email。
@@ -109,7 +112,14 @@ pip install -r requirements.txt
 
 - **拖曳**：直接按住面板拖到你想要的位置，放開後會自動記住，下次啟動
   會出現在同一個位置。
-- **右鍵選單**：可以「立即重新整理」或「結束程式」。
+- **收合／展開**：**點一下標題列**（「Claude 額度」那一行）就會把面板收成
+  只剩標題那一小條，不會再擋到底下的其他視窗；再點一下（收合狀態下點面板
+  任何地方都可以）就展開回來。收合期間標題會變成「Claude 額度 22%」，
+  也就是**目前使用中那個帳號**的 5 小時用量，顏色跟長條圖同一套
+  （綠 / 黃 / 紅）；使用中的帳號不在監看清單裡、或還沒查到資料時顯示 `--%`。
+  背景查詢在收合期間照常進行，展開時看到的就是最新數字。收合狀態會記進
+  `config.json`，關掉再開會維持原樣。
+- **右鍵選單**：可以「收起面板 / 展開面板」、「立即重新整理」或「結束程式」。
 - **「● 使用中」標籤**：標在你目前切換到的那個帳號上，該帳號的名稱同時會
   變成藍色，詳見下一節。
 - `run_widget.bat` 會依序找 `.venv\Scripts\pythonw.exe`、

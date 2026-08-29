@@ -90,6 +90,8 @@ DEFAULT_CONFIG = {
     "active_config_dir": None,
     "refresh_interval_seconds": DEFAULT_REFRESH_SECONDS,
     "window": {"x": None, "y": None},
+    # 面板是否收合成只剩標題列；點一下標題就切換，關掉再開會維持上次的狀態。
+    "collapsed": False,
 }
 
 
@@ -103,6 +105,7 @@ def load_config():
     cfg.setdefault("active_config_dir", None)
     cfg.setdefault("refresh_interval_seconds", DEFAULT_REFRESH_SECONDS)
     cfg.setdefault("window", {"x": None, "y": None})
+    cfg.setdefault("collapsed", False)
     return cfg
 
 
@@ -471,6 +474,9 @@ BAR_WIDTH = 80          # 長條圖寬度（px），調小可以讓整個面板�
 ACTIVE_COLOR = "#7aa2f7"     # 使用中帳號的名稱顏色
 ACTIVE_BADGE_BG = "#2b3654"  # 「使用中」小標籤的底色
 ACTIVE_BADGE_TEXT = "● 使用中"
+HEADER_TEXT = "Claude 額度"
+DRAG_THRESHOLD_PX = 4        # 位移小於這個距離就當成「點一下」而不是拖曳
+COLLAPSE_MENU_INDEX = 0      # 右鍵選單裡「收起面板 / 展開面板」那一項的位置
 
 
 def bar_color(pct):
@@ -481,6 +487,18 @@ def bar_color(pct):
     if pct < 85:
         return "#f0ad4e"
     return "#e05656"
+
+
+def collapsed_summary(states):
+    """收合時標題要顯示的文字與顏色：目前使用中那個帳號的 5 小時用量。
+
+    使用中的帳號不在監看清單裡、或還沒查到資料時顯示 --%，不拿其他帳號的
+    數字頂替 —— 否則看到的百分比其實不是自己正在用的那一個。
+    """
+    for state in states:
+        if state.is_active and state.status == "ok" and state.five_hour is not None:
+            return f"{HEADER_TEXT} {state.five_hour:.0f}%", bar_color(state.five_hour)
+    return f"{HEADER_TEXT} --%", DIM_COLOR
 
 
 def clamp_to_screen(x, y, win_w, win_h, screen_w, screen_h):
@@ -522,19 +540,27 @@ class UsageWidget:
         # 一列一個 dict，順序跟 self.states 對齊。早期版本用 label 當 key，
         # 多個帳號取同名時會互相覆蓋。
         self.row_widgets = []
+        # 面板是否只剩標題列。_build_ui 先照展開的樣子建好，最後才套用狀態。
+        self.collapsed = bool(self.cfg.get("collapsed", False))
         self._build_ui()
         self._render_active_markers()
         self._place_window()
 
-        self._drag_data = {"x": 0, "y": 0}
+        # moved 用來分辨「點一下標題」跟「拖著標題移動視窗」
+        self._drag_data = {"x": 0, "y": 0, "moved": False}
         self.root.bind("<ButtonPress-1>", self._start_drag)
         self.root.bind("<B1-Motion>", self._do_drag)
         self.root.bind("<ButtonRelease-1>", self._end_drag)
 
         self.menu = tk.Menu(self.root, tearoff=0)
+        # 收合/展開固定放在第 COLLAPSE_MENU_INDEX 項，_apply_collapse 會改它的文字
+        self.menu.add_command(label="收起面板", command=self._toggle_collapse)
         self.menu.add_command(label="立即重新整理", command=self.refresh_now)
         self.menu.add_command(label="結束程式", command=self.on_close)
         self.root.bind("<Button-3>", self._show_menu)
+
+        # 選單建好之後才能套用，_apply_collapse 會去改上面那一項的文字
+        self._apply_collapse()
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -548,23 +574,31 @@ class UsageWidget:
         outer.pack()
         self.outer = outer
 
-        header = tk.Label(
-            outer, text="Claude 額度", font=self.title_font, fg=FG_COLOR, bg=BG_COLOR
+        # 標題列永遠留著：收合時整個面板就只剩這一行，點它可以再展開。
+        self.header = tk.Label(
+            outer, text=HEADER_TEXT, font=self.title_font, fg=FG_COLOR, bg=BG_COLOR
         )
-        header.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        self.header.pack(anchor="w")
+        self.header.bind("<ButtonRelease-1>", self._header_click)
+
+        # 收合時把這一整塊 pack_forget 掉，視窗會自己縮成只剩標題列的大小。
+        # pady 掛在 body 上而不是標題上，收合後才不會多出一截空白。
+        body = tk.Frame(outer, bg=BG_COLOR)
+        body.pack(anchor="w", pady=(6, 0))
+        self.body = body
 
         # 只有在「目前使用中的帳號不在監看清單裡」時才顯示，平常收起來
         self.active_note = tk.Label(
-            outer, text="", font=self.small_font, fg=DIM_COLOR, bg=BG_COLOR
+            body, text="", font=self.small_font, fg=DIM_COLOR, bg=BG_COLOR
         )
-        self.active_note.grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        self.active_note.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
         self.active_note.grid_remove()
 
-        row = 2
+        row = 1
         for state in self.states:
             # 名稱跟「使用中」標籤放在同一個 Frame 裡，這樣標籤不會佔到長條圖
             # 那一欄的格線寬度。
-            name_row = tk.Frame(outer, bg=BG_COLOR)
+            name_row = tk.Frame(body, bg=BG_COLOR)
             # columnspan 要涵蓋整列，否則較長的帳號名稱會把長條圖那一欄撐寬
             name_row.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 0))
             name_label = tk.Label(
@@ -578,13 +612,13 @@ class UsageWidget:
             # 先不 pack，等 _render_active_markers 決定要不要放上去
             row += 1
 
-            five_bar, five_pct_label, five_reset_label = self._make_bar_row(outer, row, "5hr")
+            five_bar, five_pct_label, five_reset_label = self._make_bar_row(body, row, "5hr")
             row += 1
-            seven_bar, seven_pct_label, seven_reset_label = self._make_bar_row(outer, row, "7天")
+            seven_bar, seven_pct_label, seven_reset_label = self._make_bar_row(body, row, "7天")
             row += 1
 
             status_label = tk.Label(
-                outer, text="", font=self.small_font, fg="#e05656", bg=BG_COLOR, wraplength=180,
+                body, text="", font=self.small_font, fg="#e05656", bg=BG_COLOR, wraplength=180,
                 justify="left",
             )
             status_label.grid(row=row, column=0, columnspan=4, sticky="w")
@@ -603,7 +637,8 @@ class UsageWidget:
             })
 
         footer = tk.Label(
-            outer, text="拖曳移動位置・右鍵選單", font=self.small_font, fg=DIM_COLOR, bg=BG_COLOR
+            body, text="拖曳移動・點標題收合・右鍵選單", font=self.small_font,
+            fg=DIM_COLOR, bg=BG_COLOR,
         )
         footer.grid(row=row, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
@@ -669,15 +704,61 @@ class UsageWidget:
     def _start_drag(self, event):
         self._drag_data["x"] = event.x
         self._drag_data["y"] = event.y
+        self._drag_data["moved"] = False
 
     def _do_drag(self, event):
-        x = self.root.winfo_x() + (event.x - self._drag_data["x"])
-        y = self.root.winfo_y() + (event.y - self._drag_data["y"])
-        self.root.geometry(f"+{x}+{y}")
+        dx = event.x - self._drag_data["x"]
+        dy = event.y - self._drag_data["y"]
+        # 按下去手會微微晃到，超過門檻才算真的在拖曳，否則點標題會變成移動視窗
+        if abs(dx) >= DRAG_THRESHOLD_PX or abs(dy) >= DRAG_THRESHOLD_PX:
+            self._drag_data["moved"] = True
+        if not self._drag_data["moved"]:
+            return
+        self.root.geometry(f"+{self.root.winfo_x() + dx}+{self.root.winfo_y() + dy}")
 
     def _end_drag(self, event):
+        if not self._drag_data["moved"]:
+            # 收合之後整個面板就只剩標題列那一小塊（含四周留白），點哪裡都
+            # 當成要展開；標題本身的點擊在 _header_click 就處理掉了，不會重複。
+            if self.collapsed:
+                self._toggle_collapse()
+            return
         self.cfg["window"] = {"x": self.root.winfo_x(), "y": self.root.winfo_y()}
         save_config(self.cfg)
+
+    # -- 收合 / 展開 ---------------------------------------------------------
+    def _header_click(self, event=None):
+        """放開滑鼠時才判斷：沒有拖動過，就把它當成點一下標題。"""
+        if self._drag_data["moved"]:
+            return None
+        self._toggle_collapse()
+        return "break"
+
+    def _toggle_collapse(self):
+        self.collapsed = not self.collapsed
+        self._apply_collapse()
+        self.cfg["collapsed"] = self.collapsed
+        save_config(self.cfg)
+
+    def _apply_collapse(self):
+        """依 self.collapsed 決定顯示整個面板，還是只留標題列。"""
+        if self.collapsed:
+            self.body.pack_forget()
+        else:
+            self.body.pack(anchor="w", pady=(6, 0))
+        self.menu.entryconfigure(
+            COLLAPSE_MENU_INDEX, label="展開面板" if self.collapsed else "收起面板"
+        )
+        self._render_header()
+        self._fit_on_screen()
+
+    def _render_header(self):
+        """收合時標題改成「Claude 額度 22%」，展開時就是原本的標題。"""
+        if self.collapsed:
+            text, color = collapsed_summary(self.states)
+        else:
+            text, color = HEADER_TEXT, FG_COLOR
+        self.header.config(text=text, fg=color)
 
     def _show_menu(self, event):
         try:
@@ -717,6 +798,7 @@ class UsageWidget:
 
         self._render_active_markers()
         self._render_countdowns()
+        self._render_header()
         self._fit_on_screen()
 
         interval = self._next_interval()
