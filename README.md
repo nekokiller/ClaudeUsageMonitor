@@ -75,16 +75,22 @@ pip install -r requirements.txt
 ```json
 {
   "accounts": [
-    { "label": "帳號A", "config_dir": "%USERPROFILE%\\.claude-account1" },
-    { "label": "帳號B", "config_dir": "%USERPROFILE%\\.claude-account2" }
+    { "label": "", "config_dir": "%USERPROFILE%\\.claude-account1" },
+    { "label": "", "config_dir": "%USERPROFILE%\\.claude-account2" }
   ],
   "refresh_interval_seconds": 180
 }
 ```
 
-- `label`：顯示在小工具上的名稱，改成你自己方便辨識的名字都可以。
+- `label`：顯示在小工具上的名稱。**留空的話會自動用該帳號的 email 與方案別**，
+  例如 `someone@example.com · pro`；email 讀自該資料夾的 `.claude.json`，
+  方案別讀自 `.credentials.json`，都是登入後就留在本機的資料，不會額外呼叫 API。
+  想自己取名字（例如「公司」「私人」）就直接填進去，填了就以你填的為準。
 - `refresh_interval_seconds`：多久查詢一次，預設 180 秒（3 分鐘）。
   不建議調到 60 秒以下，太頻繁容易被 Anthropic 限流。
+
+> 面板上顯示 email，但 `widget_debug.log` 只會記錄設定資料夾的名稱
+> （例如 `.claude-account1`），所以 log 可以直接貼給別人看而不會洩漏 email。
 
 ## 執行
 

@@ -122,15 +122,35 @@ class WidgetTestCase(unittest.TestCase):
         with open(widget.LOG_PATH, encoding="utf-8") as f:
             return f.read()
 
-    def write_creds(self, name="acct", access="tok-abc", refresh="ref-abc", expires_at=None):
+    def write_creds(self, name="acct", access="tok-abc", refresh="ref-abc", expires_at=None,
+                    subscription=None):
         """建立一個假的 <config_dir>/.credentials.json，回傳 config_dir。"""
         config_dir = os.path.join(self.tmpdir, name)
         os.makedirs(config_dir, exist_ok=True)
         oauth = {"accessToken": access, "refreshToken": refresh}
         if expires_at is not None:
             oauth["expiresAt"] = expires_at
+        if subscription is not None:
+            oauth["subscriptionType"] = subscription
         with open(os.path.join(config_dir, ".credentials.json"), "w", encoding="utf-8") as f:
             json.dump({"claudeAiOauth": oauth}, f)
+        return config_dir
+
+    def write_profile(self, config_dir, email=None, display_name=None, raw=None):
+        """建立一個假的 <config_dir>/.claude.json，回傳 config_dir。"""
+        os.makedirs(config_dir, exist_ok=True)
+        path = os.path.join(config_dir, ".claude.json")
+        if raw is not None:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(raw)
+            return config_dir
+        account = {}
+        if email is not None:
+            account["emailAddress"] = email
+        if display_name is not None:
+            account["displayName"] = display_name
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"oauthAccount": account, "userID": "x" * 8}, f)
         return config_dir
 
     def make_state(self, **kwargs):
@@ -226,8 +246,15 @@ class TestConfig(WidgetTestCase):
 
     def test_default_config_is_not_shared_mutable_state(self):
         cfg = widget.load_config()
-        cfg["accounts"][0]["label"] = "被改掉了"
-        self.assertEqual(widget.DEFAULT_CONFIG["accounts"][0]["label"], "帳號A")
+        cfg["accounts"][0]["config_dir"] = "被改掉了"
+        self.assertEqual(
+            widget.DEFAULT_CONFIG["accounts"][0]["config_dir"],
+            "%USERPROFILE%\\.claude-account1",
+        )
+
+    def test_default_labels_are_blank_so_they_are_derived(self):
+        # 空 label 代表「自動用帳號 email 當顯示名稱」
+        self.assertEqual([a["label"] for a in widget.load_config()["accounts"]], ["", ""])
 
     def test_default_accounts_avoid_shared_claude_dir(self):
         # 預設資料夾必須是專屬的 account1 / account2。指向 Claude Code 共用的
@@ -250,6 +277,73 @@ class TestConfig(WidgetTestCase):
         widget.save_config({"accounts": [], "window": {"x": 12, "y": 34}})
         cfg = widget.load_config()
         self.assertEqual(cfg["window"], {"x": 12, "y": 34})
+
+
+# ---------------------------------------------------------------------------
+# 面板上的帳號顯示名稱
+# ---------------------------------------------------------------------------
+class TestAccountLabel(WidgetTestCase):
+    def test_reads_email_and_subscription(self):
+        d = self.write_creds(name="a1", subscription="pro")
+        self.write_profile(d, email="someone@example.com")
+        self.assertEqual(
+            widget.read_account_profile(d), ("someone@example.com", "pro")
+        )
+
+    def test_missing_files_return_nothing(self):
+        self.assertEqual(
+            widget.read_account_profile(os.path.join(self.tmpdir, "nope")), (None, None)
+        )
+
+    def test_malformed_json_is_tolerated(self):
+        d = self.write_creds(name="broken")
+        self.write_profile(d, raw="{ 這不是 JSON")
+        self.assertEqual(widget.read_account_profile(d), (None, None))
+
+    def test_label_combines_email_and_plan(self):
+        d = self.write_creds(name="a2", subscription="max")
+        self.write_profile(d, email="someone@example.com")
+        self.assertEqual(widget.account_label(d), "someone@example.com · max")
+
+    def test_label_without_subscription(self):
+        d = self.write_creds(name="a3")
+        self.write_profile(d, email="someone@example.com")
+        self.assertEqual(widget.account_label(d), "someone@example.com")
+
+    def test_label_falls_back_to_display_name(self):
+        d = self.write_creds(name="a4")
+        self.write_profile(d, display_name="Some One")
+        self.assertEqual(widget.account_label(d), "Some One")
+
+    def test_label_falls_back_to_folder_name(self):
+        d = self.write_creds(name=".claude-account7")
+        self.assertEqual(widget.account_label(d), ".claude-account7")
+
+    def test_explicit_label_wins(self):
+        d = self.write_creds(name="a5", subscription="pro")
+        self.write_profile(d, email="someone@example.com")
+        self.assertEqual(widget.account_label(d, "我的主帳號"), "我的主帳號")
+
+    def test_long_email_is_truncated(self):
+        d = self.write_creds(name="a6")
+        self.write_profile(d, email="a" * 60 + "@example.com")
+        label = widget.account_label(d)
+        self.assertEqual(len(label), widget.MAX_LABEL_CHARS)
+        self.assertTrue(label.endswith("…"))
+
+    def test_state_shows_email_but_logs_folder_name(self):
+        d = self.write_creds(name=".claude-account9", subscription="pro")
+        self.write_profile(d, email="someone@example.com")
+        state = widget.AccountState("", d)
+        self.assertEqual(state.display_name, "someone@example.com · pro")
+        # log 不該帶出 email，否則 widget_debug.log 就不能直接貼給別人看
+        self.assertEqual(state.log_name, ".claude-account9")
+
+    def test_state_log_name_uses_explicit_label(self):
+        d = self.write_creds(name="a7")
+        state = widget.AccountState("主帳號", d)
+        self.assertEqual(state.display_name, "主帳號")
+        self.assertEqual(state.log_name, "主帳號")
 
 
 # ---------------------------------------------------------------------------

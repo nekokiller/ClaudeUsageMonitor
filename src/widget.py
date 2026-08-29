@@ -50,6 +50,7 @@ MIN_REFRESH_SECONDS = 60          # 最短允許的更新頻率，避免被限�
 DEFAULT_REFRESH_SECONDS = 180     # 預設每 3 分鐘更新一次
 MAX_BACKOFF_SECONDS = 1800        # 被限流時最長退避到 30 分鐘
 COUNTDOWN_TICK_SECONDS = 60       # 本機重算倒數的頻率（不發任何請求）
+MAX_LABEL_CHARS = 34              # 顯示名稱過長時截斷，避免面板被撐寬
 
 # ---------------------------------------------------------------------------
 # 路徑處理：支援直接跑 .py，也支援 PyInstaller 打包後的 .exe
@@ -77,8 +78,9 @@ DEFAULT_CONFIG = {
     "accounts": [
         # 兩個帳號都用專屬資料夾，不要指向 Claude Code 的預設 .claude ——
         # 那個資料夾會隨著你切換帳號而變動，而且本工具會把換發後的 token 寫回去。
-        {"label": "帳號A", "config_dir": "%USERPROFILE%\\.claude-account1"},
-        {"label": "帳號B", "config_dir": "%USERPROFILE%\\.claude-account2"},
+        # label 留空表示自動用該帳號的 email 與方案別當顯示名稱。
+        {"label": "", "config_dir": "%USERPROFILE%\\.claude-account1"},
+        {"label": "", "config_dir": "%USERPROFILE%\\.claude-account2"},
     ],
     "refresh_interval_seconds": DEFAULT_REFRESH_SECONDS,
     "window": {"x": None, "y": None},
@@ -108,6 +110,52 @@ def save_config(cfg):
 def credentials_path_for(config_dir):
     expanded = os.path.expandvars(os.path.expanduser(config_dir))
     return os.path.join(expanded, ".credentials.json")
+
+
+def read_account_profile(config_dir):
+    """讀出帳號的 email 與訂閱方案，用來當作面板上的顯示名稱。
+
+    email 來自 <config_dir>/.claude.json 的 oauthAccount.emailAddress，
+    方案別來自 .credentials.json 的 claudeAiOauth.subscriptionType。
+    兩者都是 Claude Code 登入後留在本機的資料，不需要額外呼叫 API。
+    任何一步讀不到就回 None，不讓顯示名稱把整個 UI 拖垮。
+    """
+    base = os.path.expandvars(os.path.expanduser(config_dir))
+    email = None
+    subscription = None
+    try:
+        with open(os.path.join(base, ".claude.json"), "r", encoding="utf-8") as f:
+            account = json.load(f).get("oauthAccount") or {}
+        email = account.get("emailAddress") or account.get("displayName")
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(base, ".credentials.json"), "r", encoding="utf-8") as f:
+            oauth = json.load(f).get("claudeAiOauth") or {}
+        subscription = oauth.get("subscriptionType")
+    except Exception:
+        pass
+    return email, subscription
+
+
+def account_label(config_dir, override=None):
+    """決定面板上顯示的帳號名稱。
+
+    優先序：config.json 的 label -> 帳號 email -> 設定資料夾名稱。
+    讀得到訂閱方案的話會接在後面，例如 "someone@example.com · pro"。
+    """
+    if override:
+        return override
+    email, subscription = read_account_profile(config_dir)
+    name = email
+    if not name:
+        expanded = os.path.expandvars(os.path.expanduser(config_dir))
+        name = os.path.basename(os.path.normpath(expanded)) or "帳號"
+    if len(name) > MAX_LABEL_CHARS:
+        name = name[: MAX_LABEL_CHARS - 1] + "…"
+    if subscription:
+        name = f"{name} · {subscription}"
+    return name
 
 
 def parse_iso(ts):
@@ -145,6 +193,12 @@ class AccountState:
         self.label = label
         self.config_dir = config_dir
         self.cred_path = credentials_path_for(config_dir)
+        # 面板上顯示帳號 email；log 只用資料夾名稱，這樣 widget_debug.log
+        # 仍然可以直接貼給別人看而不會洩漏 email。
+        self.display_name = account_label(config_dir, label)
+        self.log_name = label or os.path.basename(
+            os.path.normpath(os.path.expandvars(os.path.expanduser(config_dir)))
+        ) or "帳號"
         self.status = "loading"  # loading / ok / relogin / error / rate_limited
         self.five_hour = None    # 0~100
         self.seven_day = None    # 0~100
@@ -280,7 +334,7 @@ def update_account(state: AccountState):
         if resp.status_code != 200:
             state.status = "error"
             state.message = f"查詢失敗 (HTTP {resp.status_code})"
-            log(f"[{state.label}] usage 查詢失敗: {resp.status_code} {resp.text[:300]}")
+            log(f"[{state.log_name}] usage 查詢失敗: {resp.status_code} {resp.text[:300]}")
             return
 
         data = resp.json()
@@ -300,11 +354,11 @@ def update_account(state: AccountState):
     except requests.exceptions.RequestException as e:
         state.status = "error"
         state.message = "網路連線失敗"
-        log(f"[{state.label}] 網路錯誤: {e}")
+        log(f"[{state.log_name}] 網路錯誤: {e}")
     except Exception as e:
         state.status = "error"
         state.message = "發生未預期的錯誤"
-        log(f"[{state.label}] 未預期錯誤: {e}\n{traceback.format_exc()}")
+        log(f"[{state.log_name}] 未預期錯誤: {e}\n{traceback.format_exc()}")
 
 
 def should_skip_fetch(state: AccountState, now=None):
@@ -355,7 +409,7 @@ class UsageWidget:
     def __init__(self):
         self.cfg = load_config()
         self.states = [
-            AccountState(acc.get("label", "帳號"), acc.get("config_dir", ""))
+            AccountState(acc.get("label", ""), acc.get("config_dir", ""))
             for acc in self.cfg.get("accounts", [])
         ]
 
@@ -372,7 +426,9 @@ class UsageWidget:
         self.label_font = tkfont.Font(family="Segoe UI", size=9)
         self.small_font = tkfont.Font(family="Segoe UI", size=8)
 
-        self.canvas_widgets = {}  # label -> dict of tk items
+        # 一列一個 dict，順序跟 self.states 對齊。早期版本用 label 當 key，
+        # 兩個帳號取同名時會互相覆蓋。
+        self.row_widgets = []
         self._build_ui()
         self._place_window()
 
@@ -401,14 +457,15 @@ class UsageWidget:
         header = tk.Label(
             outer, text="Claude 額度", font=self.title_font, fg=FG_COLOR, bg=BG_COLOR
         )
-        header.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        header.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
 
         row = 1
         for state in self.states:
             name_label = tk.Label(
-                outer, text=state.label, font=self.label_font, fg=FG_COLOR, bg=BG_COLOR
+                outer, text=state.display_name, font=self.label_font, fg=FG_COLOR, bg=BG_COLOR
             )
-            name_label.grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            # columnspan 要涵蓋整列，否則較長的帳號名稱會把長條圖那一欄撐寬
+            name_label.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 0))
             row += 1
 
             five_bar, five_pct_label, five_reset_label = self._make_bar_row(outer, row, "5hr")
@@ -420,10 +477,10 @@ class UsageWidget:
                 outer, text="", font=self.small_font, fg="#e05656", bg=BG_COLOR, wraplength=180,
                 justify="left",
             )
-            status_label.grid(row=row, column=0, columnspan=2, sticky="w")
+            status_label.grid(row=row, column=0, columnspan=4, sticky="w")
             row += 1
 
-            self.canvas_widgets[state.label] = {
+            self.row_widgets.append({
                 "five_bar": five_bar,
                 "five_pct": five_pct_label,
                 "five_reset": five_reset_label,
@@ -431,12 +488,12 @@ class UsageWidget:
                 "seven_pct": seven_pct_label,
                 "seven_reset": seven_reset_label,
                 "status": status_label,
-            }
+            })
 
         footer = tk.Label(
             outer, text="拖曳移動位置・右鍵選單", font=self.small_font, fg=DIM_COLOR, bg=BG_COLOR
         )
-        footer.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        footer.grid(row=row, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     def _make_bar_row(self, parent, row, tag):
         tag_label = tk.Label(
@@ -529,11 +586,7 @@ class UsageWidget:
         self.root.after(0, self._update_ui)
 
     def _update_ui(self):
-        for state in self.states:
-            widgets = self.canvas_widgets.get(state.label)
-            if not widgets:
-                continue
-
+        for state, widgets in zip(self.states, self.row_widgets):
             if state.status == "ok":
                 self._draw_bar(widgets["five_bar"], state.five_hour)
                 widgets["five_pct"].config(
@@ -555,9 +608,8 @@ class UsageWidget:
 
     def _render_countdowns(self):
         """只重畫倒數文字。純本機計算，不會發出任何網路請求。"""
-        for state in self.states:
-            widgets = self.canvas_widgets.get(state.label)
-            if not widgets or state.status != "ok":
+        for state, widgets in zip(self.states, self.row_widgets):
+            if state.status != "ok":
                 continue
             widgets["five_reset"].config(text=format_countdown(state.five_hour_reset))
             widgets["seven_reset"].config(text=format_countdown(state.seven_day_reset))

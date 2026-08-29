@@ -1,11 +1,11 @@
 {
   "accounts": [
     {
-      "label": "帳號A",
+      "label": "",
       "config_dir": "%USERPROFILE%\\.claude-account1"
     },
     {
-      "label": "帳號B",
+      "label": "",
       "config_dir": "%USERPROFILE%\\.claude-account2"
     }
   ],
