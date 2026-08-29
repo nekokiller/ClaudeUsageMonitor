@@ -75,7 +75,9 @@ def log(msg):
 
 DEFAULT_CONFIG = {
     "accounts": [
-        {"label": "帳號A", "config_dir": "%USERPROFILE%\\.claude"},
+        # 兩個帳號都用專屬資料夾，不要指向 Claude Code 的預設 .claude ——
+        # 那個資料夾會隨著你切換帳號而變動，而且本工具會把換發後的 token 寫回去。
+        {"label": "帳號A", "config_dir": "%USERPROFILE%\\.claude-account1"},
         {"label": "帳號B", "config_dir": "%USERPROFILE%\\.claude-account2"},
     ],
     "refresh_interval_seconds": DEFAULT_REFRESH_SECONDS,

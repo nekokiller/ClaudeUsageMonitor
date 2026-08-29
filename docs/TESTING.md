@@ -99,10 +99,10 @@ py -3 -m unittest discover -s tests -v
 
 ## 4. 確認 Claude Code 登入狀態
 
-確認預設帳號的憑證檔存在：
+確認第一個帳號的憑證檔存在：
 
 ```powershell
-Test-Path "$env:USERPROFILE\.claude\.credentials.json"
+Test-Path "$env:USERPROFILE\.claude-account1\.credentials.json"
 ```
 
 確認第二個帳號的憑證檔存在：
@@ -117,10 +117,10 @@ Test-Path "$env:USERPROFILE\.claude-account2\.credentials.json"
 True
 ```
 
-如果預設帳號尚未登入：
+如果第一個帳號尚未登入：
 
 ```powershell
-Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE\.claude-account1"
 claude
 ```
 
@@ -162,7 +162,7 @@ notepad .\config.json
   "accounts": [
     {
       "label": "帳號A",
-      "config_dir": "%USERPROFILE%\\.claude"
+      "config_dir": "%USERPROFILE%\\.claude-account1"
     },
     {
       "label": "帳號B",

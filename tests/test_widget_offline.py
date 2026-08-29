@@ -229,6 +229,16 @@ class TestConfig(WidgetTestCase):
         cfg["accounts"][0]["label"] = "被改掉了"
         self.assertEqual(widget.DEFAULT_CONFIG["accounts"][0]["label"], "帳號A")
 
+    def test_default_accounts_avoid_shared_claude_dir(self):
+        # 預設資料夾必須是專屬的 account1 / account2。指向 Claude Code 共用的
+        # .claude 會讀到隨時在切換的帳號，而且本工具會把新 token 寫回該檔案。
+        dirs = [a["config_dir"] for a in widget.load_config()["accounts"]]
+        self.assertNotIn("%USERPROFILE%\\.claude", dirs)
+        self.assertEqual(
+            dirs,
+            ["%USERPROFILE%\\.claude-account1", "%USERPROFILE%\\.claude-account2"],
+        )
+
     def test_fills_in_missing_keys(self):
         with open(widget.CONFIG_PATH, "w", encoding="utf-8") as f:
             json.dump({"accounts": [{"label": "只有帳號", "config_dir": "X"}]}, f)

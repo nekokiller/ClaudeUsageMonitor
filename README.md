@@ -19,17 +19,23 @@ npm install -g @anthropic-ai/claude-code
 
 ### 2. 分別登入兩個帳號
 
-Claude Code 預設把登入憑證存在 `%USERPROFILE%\.claude\.credentials.json`。
-兩個帳號不能共用同一個資料夾，所以第二個帳號要用環境變數
-`CLAUDE_CONFIG_DIR` 指到另一個資料夾。
+Claude Code 預設把登入憑證存在 `%USERPROFILE%\.claude\.credentials.json`，
+但**兩個帳號都應該用專屬資料夾**，透過環境變數 `CLAUDE_CONFIG_DIR` 指定，
+不要讓這個工具去讀預設的 `.claude`。原因有兩個：
 
-**帳號 A（用預設資料夾）：**
+- 你平常直接打 `claude` 時會在預設資料夾裡切換帳號，那裡的憑證屬於誰並不固定。
+- 這個工具在 token 快過期時會把換發後的新 token **寫回**憑證檔，指向共用資料夾
+  等於跟 Claude Code 自己搶著寫同一個檔案。
+
+**帳號 A（開一個 cmd 視窗）：**
 
 ```
+set CLAUDE_CONFIG_DIR=%USERPROFILE%\.claude-account1
 claude
 ```
 
-跑起來後輸入 `/login`，用第一個帳號完成瀏覽器登入流程。
+跑起來後輸入 `/login`，用第一個帳號完成瀏覽器登入流程。資料夾不存在沒關係，
+Claude Code 會自己建。
 
 **帳號 B（另開一個 cmd 視窗）：**
 
@@ -39,6 +45,10 @@ claude
 ```
 
 一樣 `/login`，用第二個帳號登入。
+
+> 用 PowerShell 的話，設定環境變數的寫法是
+> `$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE\.claude-account1"`。
+> 環境變數只在該視窗有效，關掉就沒了，不會影響你平常的 `claude`。
 
 > 之後只要這兩組憑證還有效，這個小工具就能一直讀到最新額度，不需要
 > 你手動切換帳號或開網頁。憑證過期時，工具會自動用 refresh token 換
@@ -65,7 +75,7 @@ pip install -r requirements.txt
 ```json
 {
   "accounts": [
-    { "label": "帳號A", "config_dir": "%USERPROFILE%\\.claude" },
+    { "label": "帳號A", "config_dir": "%USERPROFILE%\\.claude-account1" },
     { "label": "帳號B", "config_dir": "%USERPROFILE%\\.claude-account2" }
   ],
   "refresh_interval_seconds": 180
@@ -120,7 +130,7 @@ python -m unittest discover -s tests -v
 ## 疑難排解
 
 - **面板顯示「找不到憑證檔」**：確認 `config.json` 裡的 `config_dir`
-  跟你登入時設定的 `CLAUDE_CONFIG_DIR`（或預設的 `.claude`）路徑一致。
+  跟你登入時設定的 `CLAUDE_CONFIG_DIR` 路徑一致。
 - **面板顯示「請重新登入」**：那個帳號的憑證失效了，照上面步驟 2 用
   對應的 `CLAUDE_CONFIG_DIR` 重新登入一次。
 - **面板顯示「被限流，稍後自動重試」**：屬正常保護機制，工具會自動
