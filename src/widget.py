@@ -149,6 +149,7 @@ class AccountState:
         self.seven_day_reset = None
         self.message = ""
         self.backoff_seconds = 0
+        self.retry_after_ts = 0.0  # 被限流後，早於這個時間點不重送請求
 
 
 def load_credentials(cred_path):
@@ -179,7 +180,8 @@ def refresh_access_token(cred_path, creds):
             },
             timeout=15,
         )
-        log(f"refresh status={resp.status_code} body={resp.text[:300]}")
+        # 回應本文含新的 access/refresh token，只記狀態碼
+        log(f"refresh status={resp.status_code}")
         if resp.status_code != 200:
             return None
         data = resp.json()
@@ -269,6 +271,7 @@ def update_account(state: AccountState):
             state.backoff_seconds = min(
                 MAX_BACKOFF_SECONDS, max(MIN_REFRESH_SECONDS * 2, state.backoff_seconds * 2 or 300)
             )
+            state.retry_after_ts = time.time() + state.backoff_seconds
             return
 
         if resp.status_code != 200:
@@ -279,6 +282,7 @@ def update_account(state: AccountState):
 
         data = resp.json()
         state.backoff_seconds = 0
+        state.retry_after_ts = 0.0
 
         five_hour = data.get("five_hour") or {}
         seven_day = data.get("seven_day") or {}
@@ -298,6 +302,19 @@ def update_account(state: AccountState):
         state.status = "error"
         state.message = "發生未預期的錯誤"
         log(f"[{state.label}] 未預期錯誤: {e}\n{traceback.format_exc()}")
+
+
+def should_skip_fetch(state: AccountState, now=None):
+    """限流中的帳號在退避時間到期前先跳過，到期後一定要重送。
+
+    早期版本只看 status == "rate_limited" 就永遠跳過，導致一旦被限流就
+    再也不會重試（狀態沒有人清）。改成用 retry_after_ts 判斷。
+    """
+    if state.status != "rate_limited":
+        return False
+    if now is None:
+        now = time.time()
+    return now < state.retry_after_ts
 
 
 # ---------------------------------------------------------------------------
@@ -474,8 +491,9 @@ class UsageWidget:
         threading.Thread(target=self._fetch_all, daemon=True).start()
 
     def _fetch_all(self):
+        now = time.time()
         for state in self.states:
-            if state.backoff_seconds and state.status == "rate_limited":
+            if should_skip_fetch(state, now):
                 continue
             update_account(state)
         self.root.after(0, self._update_ui)
@@ -506,11 +524,9 @@ class UsageWidget:
         self.root.after(interval * 1000, self.refresh_now)
 
     def _next_interval(self):
-        base = max(MIN_REFRESH_SECONDS, int(self.cfg.get("refresh_interval_seconds", DEFAULT_REFRESH_SECONDS)))
-        backoffs = [s.backoff_seconds for s in self.states if s.backoff_seconds]
-        if backoffs:
-            return max(base, max(backoffs))
-        return base
+        # 固定用設定的間隔喚醒；被限流的帳號會在 _fetch_all 裡自己跳過，
+        # 退避時間一到就跟著下一次 tick 重試，不會拖慢其他正常帳號。
+        return max(MIN_REFRESH_SECONDS, int(self.cfg.get("refresh_interval_seconds", DEFAULT_REFRESH_SECONDS)))
 
     def on_close(self):
         self.cfg["window"] = {"x": self.root.winfo_x(), "y": self.root.winfo_y()}

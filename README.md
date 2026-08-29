@@ -84,8 +84,11 @@ pip install -r requirements.txt
 - **拖曳**：直接按住面板拖到你想要的位置，放開後會自動記住，下次啟動
   會出現在同一個位置。
 - **右鍵選單**：可以「立即重新整理」或「結束程式」。
-- 如果沒有 `pythonw.exe`（少數精簡安裝會缺），`run_widget.bat` 會自動
-  改用 `python.exe`，這時會多一個黑色視窗開著，不影響功能。
+- `run_widget.bat` 會依序找 `.venv\Scripts\pythonw.exe`、
+  `.venv\Scripts\python.exe`、`PATH` 上的 `pythonw`、`PATH` 上的 `python`，
+  所以如果你在專案根目錄建了 `.venv`，雙擊 BAT 也會用到它。
+- 如果只找得到 `python.exe`（少數精簡安裝會缺 `pythonw.exe`），會多一個
+  黑色視窗開著，不影響功能。
 
 ## 開機自動啟動（選用）
 
@@ -103,6 +106,17 @@ scripts\build_exe.bat
 打包完成後，`dist\ClaudeUsageWidget.exe` 就是獨立執行檔。第一次啟動時會在
 `dist` 資料夾內自動建立 `config.json`，再依需要修改帳號設定即可。
 
+## 測試
+
+改過程式之後，可以先跑一組不需要網路與憑證的離線測試：
+
+```
+python -m unittest discover -s tests -v
+```
+
+完整的測試流程（含真實帳號整合測試、EXE 打包驗證）請見
+[`docs/TESTING.md`](docs/TESTING.md)。
+
 ## 疑難排解
 
 - **面板顯示「找不到憑證檔」**：確認 `config.json` 裡的 `config_dir`
@@ -112,7 +126,8 @@ scripts\build_exe.bat
 - **面板顯示「被限流，稍後自動重試」**：屬正常保護機制，工具會自動
   拉長更新間隔並重試，不用理它。
 - 想除錯的話，同資料夾會有 `widget_debug.log`，記錄了每次請求的簡要
-  結果（不含完整 token），有問題可以把內容貼給我，我再幫你調整程式。
+  結果（只記 HTTP 狀態碼，不含 token），有問題可以把內容貼給我，我再幫你
+  調整程式。
 - 這個工具用的端點跟欄位名稱是從社群公開資料整理出來的（不是官方文件），
   如果哪天 Anthropic 改了格式導致完全抓不到資料，把 `widget_debug.log`
   的內容或畫面上的錯誤訊息貼給我，我可以幫你更新程式碼。
@@ -122,6 +137,7 @@ scripts\build_exe.bat
 | 檔案 | 說明 |
 | --- | --- |
 | `src/widget.py` | 主程式 |
+| `tests/test_widget_offline.py` | 離線煙霧測試（不需網路與憑證） |
 | `config.example.json` | 可提交版本控制的設定範例 |
 | `config.json` | 本機帳號與顯示設定；首次啟動時產生，不提交 Git |
 | `requirements.txt` | Python 套件需求 |

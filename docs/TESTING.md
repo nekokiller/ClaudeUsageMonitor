@@ -7,17 +7,18 @@
 
 本文件說明如何驗證 Claude Usage Monitor 的安裝、設定、帳號用量查詢、視窗操作、錯誤處理、批次啟動及 PyInstaller 打包功能。
 
-目前專案尚未建立自動化測試，因此主要採用以下測試方式：
+測試方式分成自動化與手動兩層：
 
-1. Python 環境與套件檢查
-2. 真實 Claude Code 帳號整合測試
-3. 桌面介面手動測試
-4. 錯誤情境測試
-5. BAT 啟動測試
-6. EXE 打包與可攜性測試
-7. Git 工作目錄潔淨度檢查
+1. 離線煙霧測試（自動化，不需網路與憑證，見第 3.1 節）
+2. Python 環境與套件檢查
+3. 真實 Claude Code 帳號整合測試
+4. 桌面介面手動測試
+5. 錯誤情境測試
+6. BAT 啟動測試
+7. EXE 打包與可攜性測試
+8. Git 工作目錄潔淨度檢查
 
-由於用量查詢使用未公開文件化的端點，單純的單元測試無法完全確認功能，仍需要使用有效的 Claude Code 登入憑證進行整合測試。
+離線煙霧測試涵蓋設定檔讀寫、時間格式化、以及 `update_account()` 的所有分支（成功、401 換發、429 限流、HTTP 錯誤、網路例外），可以在改完程式後立刻跑。但由於用量查詢使用未公開文件化的端點，煙霧測試無法確認真實回應的欄位與單位是否仍然正確，仍需要使用有效的 Claude Code 登入憑證進行整合測試。
 
 ## 2. 測試前安全注意事項
 
@@ -29,7 +30,8 @@ Claude Code 的 `.credentials.json` 包含 OAuth 憑證，測試期間請遵守�
 - 不要將憑證或未經遮蔽的除錯記錄貼到 issue、聊天室或公開網站。
 - 不要直接修改真實的 `.credentials.json` 來模擬憑證失效。
 
-目前程式在更新 OAuth 權杖時，可能將回應本文的前 300 個字元寫入 `widget_debug.log`。該內容可能包含權杖資訊，因此分享 log 前必須移除或遮蔽敏感內容。
+程式在更新 OAuth 權杖時只會記錄 HTTP 狀態碼，不會把回應本文寫入 `widget_debug.log`，
+所以 log 不含權杖。用量查詢失敗時仍會記下回應本文前 300 字（錯誤訊息），分享前建議先看過。
 
 ## 3. 建立測試環境
 
@@ -65,6 +67,35 @@ py -3 -m venv .venv
 ```
 
 如果出現找不到 Tkinter 的錯誤，請確認使用的是 Python 官方 Windows 安裝程式，並安裝包含 Tcl/Tk 的完整版本。
+
+### 3.1 離線煙霧測試
+
+`tests\test_widget_offline.py` 是一組不碰網路、不讀真實 `.credentials.json`、
+也不開任何視窗的自動化測試。所有 HTTP 呼叫都被替身攔截，只要有真實請求送出，
+測試就會直接失敗。
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+預期結果：
+
+```text
+Ran 34 tests in 0.3s
+
+OK
+```
+
+這組測試只用標準函式庫，連 `requests` 與 `pytest` 都不需要（找不到 `requests`
+時會自動改用內建替身），所以也可以直接用系統 Python 執行：
+
+```powershell
+py -3 -m unittest discover -s tests -v
+```
+
+**任何時候修改 `src\widget.py` 之後，都應該先跑過這組測試再進行後面的手動測試。**
+測試使用暫存目錄存放設定與記錄，不會污染 repository 根目錄的 `config.json`
+或 `widget_debug.log`。
 
 ## 4. 確認 Claude Code 登入狀態
 
@@ -330,7 +361,9 @@ Get-Content .\config.json
 被限流，稍後自動重試
 ```
 
-但目前程式的限流狀態清除邏輯仍有已知問題，詳見「已知限制與風險」。
+退避時間（首次 5 分鐘，之後倍增，上限 30 分鐘）到期後，該帳號會在下一次
+更新時自動重試；其他帳號不受影響，仍照原本的間隔更新。這段恢復邏輯已由
+離線煙霧測試的 `TestRateLimitRecovery` 涵蓋。
 
 ## 9. 除錯記錄檢查
 
@@ -352,7 +385,9 @@ Get-Content .\widget_debug.log -Wait
 - 查詢失敗時有足夠資訊判斷 HTTP 狀態或例外類型。
 - 程式不會因 log 無法寫入而停止運作。
 
-不要分享未經遮蔽的 `widget_debug.log`，因為 OAuth 更新回應可能包含敏感權杖資訊。
+OAuth 更新現在只記錄 HTTP 狀態碼（`refresh status=200`），不再寫入回應本文，
+因此 log 不會含有權杖。不過用量查詢失敗時仍會記錄回應本文的前 300 字，分享前
+還是建議快速看過一遍。
 
 ## 10. `run_widget.bat` 啟動測試
 
@@ -370,16 +405,31 @@ Get-Content .\widget_debug.log -Wait
 - 找不到 `pythonw.exe` 時能退回使用 `python.exe`。
 - 程式能載入 `src\widget.py`。
 
+### Python 選擇順序
+
+`run_widget.bat` 依下列順序挑選直譯器，找到第一個就用：
+
+1. `.venv\Scripts\pythonw.exe`
+2. `.venv\Scripts\python.exe`
+3. `PATH` 上的 `pythonw`
+4. `PATH` 上的 `python`
+
+四個都找不到時會印出安裝指引並停住，而不是靜靜地什麼都沒發生。
+
 ### 注意事項
 
-目前 `run_widget.bat` 會從 `PATH` 尋找 Python。如果只在 `.venv` 中安裝 `requests`，但直接從檔案總管雙擊 BAT，可能會使用系統 Python，而不是 `.venv`。
+因為 `.venv` 優先，**從檔案總管直接雙擊 BAT 也會用到虛擬環境**，不需要先
+在 PowerShell 裡 activate。兩種啟動方式都應測試：
 
-因此應分別測試：
+1. 從檔案總管直接雙擊 BAT（預期使用 `.venv`）。
+2. 把 `.venv` 暫時改名，再雙擊一次（預期退回系統 Python；若系統 Python
+   沒裝 `requests`，widget 會在啟動時就結束，這代表退回邏輯有生效）。
 
-1. 從已啟用 `.venv` 的 PowerShell 執行 BAT。
-2. 從檔案總管直接雙擊 BAT。
+驗證實際用到哪一支直譯器，可在程式執行時查詢：
 
-若只有第一種方式成功，代表 BAT 的 Python 選擇邏輯仍需改善。
+```powershell
+Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Select-Object ProcessId, CommandLine
+```
 
 ## 11. PyInstaller EXE 測試
 
@@ -451,6 +501,7 @@ git status --short
 
 以下條件全部成立時，可視為本次測試通過：
 
+- 離線煙霧測試全數通過。
 - Python 環境與相依套件載入成功。
 - 兩組 Claude Code 憑證均可被找到。
 - 兩個帳號都能取得 5 小時與 7 天用量。
@@ -464,29 +515,22 @@ git status --short
 
 ## 14. 已知限制與風險
 
-### 14.1 限流後可能無法自動恢復
+> 已修正：限流後無法自動恢復（改用 `retry_after_ts` 判斷是否跳過，退避到期即重試）、
+> 除錯記錄寫入 OAuth 回應本文（改為只記錄狀態碼）、`run_widget.bat` 不會優先使用
+> `.venv`（改為依序尋找 `.venv` 與系統 Python）。前兩項有對應的離線煙霧測試。
 
-目前遇到 HTTP 429 後，程式會設定 `rate_limited` 與 `backoff_seconds`，但後續 `_fetch_all()` 會因以下條件直接跳過該帳號：
+### 14.1 遠端回傳的 `utilization` 單位未經驗證
 
-```python
-if state.backoff_seconds and state.status == "rate_limited":
-    continue
-```
+程式直接把 API 回傳的 `utilization` 當成 0~100 的百分比使用。若端點實際回傳的是
+0~1 的小數，畫面會永遠顯示 `0%` 且長條圖全空。離線測試無法確認這件事，
+請務必在 TC-01 跟官方介面的數值交叉比對一次。
 
-目前沒有清除狀態或重新發送請求的步驟，因此可能一直停留在限流狀態，而不是自動重試。正式使用前建議修正並補上對應測試。
+### 14.2 同名 label 會互相覆蓋
 
-### 14.2 除錯記錄可能包含敏感資訊
+`UsageWidget.canvas_widgets` 以 `label` 當作 key。若兩個帳號在 `config.json` 中
+使用相同的 `label`，畫面只會更新其中一筆。請讓兩個帳號使用不同名稱。
 
-目前 OAuth 更新程式碼會記錄回應本文前 300 個字元。建議改成只記錄 HTTP 狀態碼，不記錄回應本文。
-
-### 14.3 BAT 不會自動優先使用 `.venv`
-
-直接雙擊 `run_widget.bat` 時，腳本會從系統 `PATH` 尋找 `pythonw.exe` 或 `python.exe`，可能不會使用 repository 內的 `.venv`。建議後續調整成：
-
-1. 優先使用 `.venv\Scripts\pythonw.exe`。
-2. 找不到虛擬環境時才使用系統 Python。
-
-### 14.4 遠端端點未公開文件化
+### 14.3 遠端端點未公開文件化
 
 用量端點與回應欄位可能在未通知的情況下改變。即使本地程式沒有修改，也可能因遠端介面變更而測試失敗。
 
@@ -502,6 +546,7 @@ Python 版本：
 Claude Code 版本：
 Commit：
 
+[ ] 離線煙霧測試
 [ ] 環境檢查
 [ ] 帳號 A 憑證檢查
 [ ] 帳號 B 憑證檢查
