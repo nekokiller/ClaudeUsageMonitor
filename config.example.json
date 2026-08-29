@@ -1,0 +1,17 @@
+{
+  "accounts": [
+    {
+      "label": "帳號A",
+      "config_dir": "%USERPROFILE%\\.claude"
+    },
+    {
+      "label": "帳號B",
+      "config_dir": "%USERPROFILE%\\.claude-account2"
+    }
+  ],
+  "refresh_interval_seconds": 180,
+  "window": {
+    "x": null,
+    "y": null
+  }
+}

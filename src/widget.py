@@ -1,0 +1,531 @@
+# -*- coding: utf-8 -*-
+"""
+Claude Usage Widget
+====================
+一個常駐在螢幕角落的小工具，同時顯示兩個 Claude Pro/Max 帳號的
+5 小時 / 7 天用量百分比。
+
+做法跟 OpenUsage (https://github.com/robinebers/openusage) 一樣：
+讀取 Claude Code CLI 登入後留在本機的 OAuth 憑證檔
+(<config_dir>/.credentials.json)，直接呼叫 Anthropic 內部的
+用量查詢端點 (未公開文件化，社群多個開源工具皆使用此法，例如
+ccusage、claude-usage 等)。
+
+因為是未公開文件化的端點，如果 Anthropic 之後調整格式，這支程式
+可能會失效 —— 到時候把視窗顯示的錯誤訊息回報，就可以再調整。
+
+使用前置需求：
+  1. 已安裝 Claude Code CLI，並且用「兩個不同的 CLAUDE_CONFIG_DIR」
+     分別登入你的兩個帳號（詳見 README.md）。
+  2. Python 3.9+，並執行過 `pip install requests`。
+"""
+
+import json
+import os
+import sys
+import time
+import threading
+import traceback
+from datetime import datetime, timezone
+
+import requests
+
+try:
+    import tkinter as tk
+    from tkinter import font as tkfont
+except ImportError:
+    print("找不到 tkinter，請確認你安裝的是官方 Windows 版 Python（內建 tkinter）。")
+    sys.exit(1)
+
+# ---------------------------------------------------------------------------
+# 常數（這些值是從公開的社群逆向工程資料整理來的，理論上不含任何個資）
+# ---------------------------------------------------------------------------
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+REFRESH_URL = "https://platform.claude.com/v1/oauth/token"
+OAUTH_BETA_HEADER = "oauth-2025-04-20"
+# Claude Code CLI 對所有使用者共用的公開 client_id（不是機密資訊）
+CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+
+MIN_REFRESH_SECONDS = 60          # 最短允許的更新頻率，避免被限流
+DEFAULT_REFRESH_SECONDS = 180     # 預設每 3 分鐘更新一次
+MAX_BACKOFF_SECONDS = 1800        # 被限流時最長退避到 30 分鐘
+
+# ---------------------------------------------------------------------------
+# 路徑處理：支援直接跑 .py，也支援 PyInstaller 打包後的 .exe
+# ---------------------------------------------------------------------------
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(sys.executable)
+else:
+    # Source lives under src/, while mutable runtime files stay at repo root.
+    APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+CONFIG_PATH = os.path.join(APP_DIR, "config.json")
+LOG_PATH = os.path.join(APP_DIR, "widget_debug.log")
+
+
+def log(msg):
+    """把除錯訊息寫進檔案，方便回報問題時貼給我看。"""
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now().isoformat()}] {msg}\n")
+    except Exception:
+        pass
+
+
+DEFAULT_CONFIG = {
+    "accounts": [
+        {"label": "帳號A", "config_dir": "%USERPROFILE%\\.claude"},
+        {"label": "帳號B", "config_dir": "%USERPROFILE%\\.claude-account2"},
+    ],
+    "refresh_interval_seconds": DEFAULT_REFRESH_SECONDS,
+    "window": {"x": None, "y": None},
+}
+
+
+def load_config():
+    if not os.path.exists(CONFIG_PATH):
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(DEFAULT_CONFIG, f, ensure_ascii=False, indent=2)
+        return json.loads(json.dumps(DEFAULT_CONFIG))
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    cfg.setdefault("refresh_interval_seconds", DEFAULT_REFRESH_SECONDS)
+    cfg.setdefault("window", {"x": None, "y": None})
+    return cfg
+
+
+def save_config(cfg):
+    try:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        log(f"寫入 config.json 失敗: {e}")
+
+
+def credentials_path_for(config_dir):
+    expanded = os.path.expandvars(os.path.expanduser(config_dir))
+    return os.path.join(expanded, ".credentials.json")
+
+
+def parse_iso(ts):
+    if not ts:
+        return None
+    try:
+        ts = ts.replace("Z", "+00:00")
+        return datetime.fromisoformat(ts)
+    except Exception:
+        return None
+
+
+def format_countdown(reset_dt):
+    if reset_dt is None:
+        return "—"
+    now = datetime.now(timezone.utc)
+    delta = reset_dt - now
+    total_seconds = int(delta.total_seconds())
+    if total_seconds <= 0:
+        return "即將重置"
+    hours, rem = divmod(total_seconds, 3600)
+    minutes = rem // 60
+    if hours >= 24:
+        days, hours = divmod(hours, 24)
+        return f"{days}天{hours}小時後重置"
+    if hours > 0:
+        return f"{hours}小時{minutes}分後重置"
+    return f"{minutes}分後重置"
+
+
+class AccountState:
+    """記錄單一帳號目前的狀態，讓 UI 有東西可以畫。"""
+
+    def __init__(self, label, config_dir):
+        self.label = label
+        self.config_dir = config_dir
+        self.cred_path = credentials_path_for(config_dir)
+        self.status = "loading"  # loading / ok / relogin / error / rate_limited
+        self.five_hour = None    # 0~100
+        self.seven_day = None    # 0~100
+        self.five_hour_reset = None
+        self.seven_day_reset = None
+        self.message = ""
+        self.backoff_seconds = 0
+
+
+def load_credentials(cred_path):
+    if not os.path.exists(cred_path):
+        return None
+    with open(cred_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_credentials(cred_path, creds):
+    with open(cred_path, "w", encoding="utf-8") as f:
+        json.dump(creds, f, indent=2)
+
+
+def refresh_access_token(cred_path, creds):
+    """用 refreshToken 換一組新的 accessToken，並寫回檔案。失敗回傳 None。"""
+    oauth = creds.get("claudeAiOauth", creds)
+    refresh_token = oauth.get("refreshToken") or oauth.get("refresh_token")
+    if not refresh_token:
+        return None
+    try:
+        resp = requests.post(
+            REFRESH_URL,
+            json={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": CLIENT_ID,
+            },
+            timeout=15,
+        )
+        log(f"refresh status={resp.status_code} body={resp.text[:300]}")
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        # Anthropic 內部端點的欄位命名沒有公開文件，這裡兩種常見命名都嘗試
+        new_access = data.get("access_token") or data.get("accessToken")
+        new_refresh = data.get("refresh_token") or data.get("refreshToken")
+        expires_in = data.get("expires_in") or data.get("expiresIn")
+        expires_at = data.get("expires_at") or data.get("expiresAt")
+        if not new_access:
+            log("refresh 回應中找不到新的 access token")
+            return None
+        oauth["accessToken"] = new_access
+        if new_refresh:
+            oauth["refreshToken"] = new_refresh
+        if expires_at:
+            oauth["expiresAt"] = expires_at
+        elif expires_in:
+            oauth["expiresAt"] = int((time.time() + float(expires_in)) * 1000)
+        creds["claudeAiOauth"] = oauth
+        write_credentials(cred_path, creds)
+        return new_access
+    except Exception as e:
+        log(f"refresh_access_token 例外: {e}\n{traceback.format_exc()}")
+        return None
+
+
+def fetch_usage(access_token):
+    resp = requests.get(
+        USAGE_URL,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "anthropic-beta": OAUTH_BETA_HEADER,
+            "Content-Type": "application/json",
+        },
+        timeout=15,
+    )
+    return resp
+
+
+def update_account(state: AccountState):
+    """實際去抓一個帳號的用量，更新 state 內容（在背景執行緒呼叫）。"""
+    try:
+        creds = load_credentials(state.cred_path)
+        if creds is None:
+            state.status = "error"
+            state.message = "找不到憑證檔，請先用這個帳號登入 Claude Code"
+            return
+
+        oauth = creds.get("claudeAiOauth", creds)
+        access_token = oauth.get("accessToken") or oauth.get("access_token")
+        expires_at = oauth.get("expiresAt") or oauth.get("expires_at")
+
+        # 提早 5 分鐘視為快過期，主動換新
+        needs_refresh = False
+        if expires_at:
+            try:
+                if float(expires_at) < (time.time() * 1000) + 5 * 60 * 1000:
+                    needs_refresh = True
+            except Exception:
+                pass
+
+        if needs_refresh:
+            new_token = refresh_access_token(state.cred_path, creds)
+            if new_token:
+                access_token = new_token
+
+        if not access_token:
+            state.status = "relogin"
+            state.message = "沒有可用的登入權杖，請重新登入這個帳號"
+            return
+
+        resp = fetch_usage(access_token)
+
+        if resp.status_code == 401 or resp.status_code == 403:
+            # token 可能過期或權限不足，嘗試 refresh 一次再重試
+            new_token = refresh_access_token(state.cred_path, creds)
+            if new_token:
+                resp = fetch_usage(new_token)
+            if resp.status_code in (401, 403):
+                state.status = "relogin"
+                state.message = "登入權杖已失效，請重新登入這個帳號"
+                return
+
+        if resp.status_code == 429:
+            state.status = "rate_limited"
+            state.message = "被限流，稍後自動重試"
+            state.backoff_seconds = min(
+                MAX_BACKOFF_SECONDS, max(MIN_REFRESH_SECONDS * 2, state.backoff_seconds * 2 or 300)
+            )
+            return
+
+        if resp.status_code != 200:
+            state.status = "error"
+            state.message = f"查詢失敗 (HTTP {resp.status_code})"
+            log(f"[{state.label}] usage 查詢失敗: {resp.status_code} {resp.text[:300]}")
+            return
+
+        data = resp.json()
+        state.backoff_seconds = 0
+
+        five_hour = data.get("five_hour") or {}
+        seven_day = data.get("seven_day") or {}
+
+        state.five_hour = five_hour.get("utilization")
+        state.five_hour_reset = parse_iso(five_hour.get("resets_at"))
+        state.seven_day = seven_day.get("utilization")
+        state.seven_day_reset = parse_iso(seven_day.get("resets_at"))
+        state.status = "ok"
+        state.message = ""
+
+    except requests.exceptions.RequestException as e:
+        state.status = "error"
+        state.message = "網路連線失敗"
+        log(f"[{state.label}] 網路錯誤: {e}")
+    except Exception as e:
+        state.status = "error"
+        state.message = "發生未預期的錯誤"
+        log(f"[{state.label}] 未預期錯誤: {e}\n{traceback.format_exc()}")
+
+
+# ---------------------------------------------------------------------------
+# UI
+# ---------------------------------------------------------------------------
+BG_COLOR = "#1e1f26"
+FG_COLOR = "#e8e8ec"
+DIM_COLOR = "#8a8b96"
+BAR_BG = "#33343d"
+
+
+def bar_color(pct):
+    if pct is None:
+        return DIM_COLOR
+    if pct < 60:
+        return "#4caf50"
+    if pct < 85:
+        return "#f0ad4e"
+    return "#e05656"
+
+
+class UsageWidget:
+    def __init__(self):
+        self.cfg = load_config()
+        self.states = [
+            AccountState(acc.get("label", "帳號"), acc.get("config_dir", ""))
+            for acc in self.cfg.get("accounts", [])
+        ]
+
+        self.root = tk.Tk()
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        try:
+            self.root.attributes("-alpha", 0.94)
+        except Exception:
+            pass
+        self.root.configure(bg=BG_COLOR)
+
+        self.title_font = tkfont.Font(family="Segoe UI", size=9, weight="bold")
+        self.label_font = tkfont.Font(family="Segoe UI", size=9)
+        self.small_font = tkfont.Font(family="Segoe UI", size=8)
+
+        self.canvas_widgets = {}  # label -> dict of tk items
+        self._build_ui()
+        self._place_window()
+
+        self._drag_data = {"x": 0, "y": 0}
+        self.root.bind("<ButtonPress-1>", self._start_drag)
+        self.root.bind("<B1-Motion>", self._do_drag)
+        self.root.bind("<ButtonRelease-1>", self._end_drag)
+
+        self.menu = tk.Menu(self.root, tearoff=0)
+        self.menu.add_command(label="立即重新整理", command=self.refresh_now)
+        self.menu.add_command(label="結束程式", command=self.on_close)
+        self.root.bind("<Button-3>", self._show_menu)
+
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        self.refresh_now()
+
+    # -- 版面 --------------------------------------------------------------
+    def _build_ui(self):
+        outer = tk.Frame(self.root, bg=BG_COLOR, padx=10, pady=8)
+        outer.pack()
+        self.outer = outer
+
+        header = tk.Label(
+            outer, text="Claude 額度", font=self.title_font, fg=FG_COLOR, bg=BG_COLOR
+        )
+        header.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+
+        row = 1
+        for state in self.states:
+            name_label = tk.Label(
+                outer, text=state.label, font=self.label_font, fg=FG_COLOR, bg=BG_COLOR
+            )
+            name_label.grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            row += 1
+
+            five_bar, five_pct_label, five_reset_label = self._make_bar_row(outer, row, "5hr")
+            row += 1
+            seven_bar, seven_pct_label, seven_reset_label = self._make_bar_row(outer, row, "7天")
+            row += 1
+
+            status_label = tk.Label(
+                outer, text="", font=self.small_font, fg="#e05656", bg=BG_COLOR, wraplength=180,
+                justify="left",
+            )
+            status_label.grid(row=row, column=0, columnspan=2, sticky="w")
+            row += 1
+
+            self.canvas_widgets[state.label] = {
+                "five_bar": five_bar,
+                "five_pct": five_pct_label,
+                "five_reset": five_reset_label,
+                "seven_bar": seven_bar,
+                "seven_pct": seven_pct_label,
+                "seven_reset": seven_reset_label,
+                "status": status_label,
+            }
+
+        footer = tk.Label(
+            outer, text="拖曳移動位置・右鍵選單", font=self.small_font, fg=DIM_COLOR, bg=BG_COLOR
+        )
+        footer.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+    def _make_bar_row(self, parent, row, tag):
+        tag_label = tk.Label(
+            parent, text=tag, font=self.small_font, fg=DIM_COLOR, bg=BG_COLOR, width=4, anchor="w"
+        )
+        tag_label.grid(row=row, column=0, sticky="w")
+
+        bar_canvas = tk.Canvas(
+            parent, width=110, height=10, bg=BAR_BG, highlightthickness=0
+        )
+        bar_canvas.grid(row=row, column=1, sticky="w", padx=(4, 4))
+
+        pct_label = tk.Label(
+            parent, text="--%", font=self.small_font, fg=FG_COLOR, bg=BG_COLOR, width=5
+        )
+        pct_label.grid(row=row, column=2, sticky="w")
+
+        reset_label = tk.Label(
+            parent, text="", font=self.small_font, fg=DIM_COLOR, bg=BG_COLOR
+        )
+        reset_label.grid(row=row, column=3, sticky="w", padx=(4, 0))
+
+        return bar_canvas, pct_label, reset_label
+
+    def _draw_bar(self, canvas, pct):
+        canvas.delete("all")
+        w = int(canvas["width"])
+        h = int(canvas["height"])
+        canvas.create_rectangle(0, 0, w, h, fill=BAR_BG, outline="")
+        if pct is not None:
+            fill_w = max(0, min(w, int(w * pct / 100)))
+            canvas.create_rectangle(0, 0, fill_w, h, fill=bar_color(pct), outline="")
+
+    # -- 視窗位置 / 拖曳 -----------------------------------------------------
+    def _place_window(self):
+        self.root.update_idletasks()
+        win_w = self.root.winfo_reqwidth()
+        win_h = self.root.winfo_reqheight()
+        screen_w = self.root.winfo_screenwidth()
+
+        pos = self.cfg.get("window", {})
+        x, y = pos.get("x"), pos.get("y")
+        if x is None or y is None:
+            x = screen_w - win_w - 20
+            y = 20
+        self.root.geometry(f"{win_w}x{win_h}+{int(x)}+{int(y)}")
+
+    def _start_drag(self, event):
+        self._drag_data["x"] = event.x
+        self._drag_data["y"] = event.y
+
+    def _do_drag(self, event):
+        x = self.root.winfo_x() + (event.x - self._drag_data["x"])
+        y = self.root.winfo_y() + (event.y - self._drag_data["y"])
+        self.root.geometry(f"+{x}+{y}")
+
+    def _end_drag(self, event):
+        self.cfg["window"] = {"x": self.root.winfo_x(), "y": self.root.winfo_y()}
+        save_config(self.cfg)
+
+    def _show_menu(self, event):
+        try:
+            self.menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.menu.grab_release()
+
+    # -- 更新資料 ------------------------------------------------------------
+    def refresh_now(self):
+        threading.Thread(target=self._fetch_all, daemon=True).start()
+
+    def _fetch_all(self):
+        for state in self.states:
+            if state.backoff_seconds and state.status == "rate_limited":
+                continue
+            update_account(state)
+        self.root.after(0, self._update_ui)
+
+    def _update_ui(self):
+        for state in self.states:
+            widgets = self.canvas_widgets.get(state.label)
+            if not widgets:
+                continue
+
+            if state.status == "ok":
+                self._draw_bar(widgets["five_bar"], state.five_hour)
+                widgets["five_pct"].config(
+                    text=f"{state.five_hour:.0f}%" if state.five_hour is not None else "--%"
+                )
+                widgets["five_reset"].config(text=format_countdown(state.five_hour_reset))
+
+                self._draw_bar(widgets["seven_bar"], state.seven_day)
+                widgets["seven_pct"].config(
+                    text=f"{state.seven_day:.0f}%" if state.seven_day is not None else "--%"
+                )
+                widgets["seven_reset"].config(text=format_countdown(state.seven_day_reset))
+                widgets["status"].config(text="")
+            else:
+                widgets["status"].config(text=state.message or "尚無資料")
+
+        interval = self._next_interval()
+        self.root.after(interval * 1000, self.refresh_now)
+
+    def _next_interval(self):
+        base = max(MIN_REFRESH_SECONDS, int(self.cfg.get("refresh_interval_seconds", DEFAULT_REFRESH_SECONDS)))
+        backoffs = [s.backoff_seconds for s in self.states if s.backoff_seconds]
+        if backoffs:
+            return max(base, max(backoffs))
+        return base
+
+    def on_close(self):
+        self.cfg["window"] = {"x": self.root.winfo_x(), "y": self.root.winfo_y()}
+        save_config(self.cfg)
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+def main():
+    log("=== widget 啟動 ===")
+    app = UsageWidget()
+    app.run()
+
+
+if __name__ == "__main__":
+    main()

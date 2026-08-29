@@ -1,1 +1,130 @@
-# ClaudeUsageMonitor
+# Claude Usage Widget（雙帳號額度小工具）
+
+常駐在螢幕角落、同時顯示兩個 Claude Pro/Max 帳號「5 小時」與「7 天」
+用量百分比的小工具。原理跟 [OpenUsage](https://github.com/robinebers/openusage)
+一樣：讀取 Claude Code CLI 登入後留在本機的 OAuth 憑證，呼叫 Anthropic
+內部的用量查詢端點。**這不是官方功能**，是社群（ccusage、claude-usage
+等開源專案）逆向工程整理出來的方式，Anthropic 隨時可能調整格式，
+到時候可能需要跟著修正程式。它只會讀取用量資訊，不會動到你的對話內容。
+
+## 事前準備
+
+### 1. 安裝 Claude Code CLI
+
+需要 Node.js（18 以上）。有的話直接：
+
+```
+npm install -g @anthropic-ai/claude-code
+```
+
+### 2. 分別登入兩個帳號
+
+Claude Code 預設把登入憑證存在 `%USERPROFILE%\.claude\.credentials.json`。
+兩個帳號不能共用同一個資料夾，所以第二個帳號要用環境變數
+`CLAUDE_CONFIG_DIR` 指到另一個資料夾。
+
+**帳號 A（用預設資料夾）：**
+
+```
+claude
+```
+
+跑起來後輸入 `/login`，用第一個帳號完成瀏覽器登入流程。
+
+**帳號 B（另開一個 cmd 視窗）：**
+
+```
+set CLAUDE_CONFIG_DIR=%USERPROFILE%\.claude-account2
+claude
+```
+
+一樣 `/login`，用第二個帳號登入。
+
+> 之後只要這兩組憑證還有效，這個小工具就能一直讀到最新額度，不需要
+> 你手動切換帳號或開網頁。憑證過期時，工具會自動用 refresh token 換
+> 新的；如果連 refresh 都失敗，畫面上會顯示「請重新登入」，屆時照上面
+> 的方式重新登入一次對應帳號即可。
+
+### 3. 安裝 Python
+
+到 [python.org](https://www.python.org/downloads/) 下載安裝 Python
+3.9 以上版本，安裝時記得勾選 **Add python.exe to PATH**。
+
+安裝完後開 cmd：
+
+```
+pip install -r requirements.txt
+```
+
+## 設定 config.json
+
+第一次啟動程式時，會依照 `config.example.json` 的格式在專案根目錄自動建立
+`config.json`。打開 `config.json`，把 `config_dir` 改成你實際使用的路徑
+（跟上面登入時用的資料夾要一致）：
+
+```json
+{
+  "accounts": [
+    { "label": "帳號A", "config_dir": "%USERPROFILE%\\.claude" },
+    { "label": "帳號B", "config_dir": "%USERPROFILE%\\.claude-account2" }
+  ],
+  "refresh_interval_seconds": 180
+}
+```
+
+- `label`：顯示在小工具上的名稱，改成你自己方便辨識的名字都可以。
+- `refresh_interval_seconds`：多久查詢一次，預設 180 秒（3 分鐘）。
+  不建議調到 60 秒以下，太頻繁容易被 Anthropic 限流。
+
+## 執行
+
+雙擊 `run_widget.bat`，螢幕右上角會出現一個深色小面板，顯示兩個帳號的
+用量長條圖跟重置倒數。
+
+- **拖曳**：直接按住面板拖到你想要的位置，放開後會自動記住，下次啟動
+  會出現在同一個位置。
+- **右鍵選單**：可以「立即重新整理」或「結束程式」。
+- 如果沒有 `pythonw.exe`（少數精簡安裝會缺），`run_widget.bat` 會自動
+  改用 `python.exe`，這時會多一個黑色視窗開著，不影響功能。
+
+## 開機自動啟動（選用）
+
+按 `Win + R`，輸入 `shell:startup` 開啟啟動資料夾，把 `run_widget.bat`
+的捷徑丟進去即可。
+
+## 打包成單一 exe（選用）
+
+如果不想每台電腦都裝 Python，可以打包成獨立執行檔：
+
+```
+scripts\build_exe.bat
+```
+
+打包完成後，`dist\ClaudeUsageWidget.exe` 就是獨立執行檔。第一次啟動時會在
+`dist` 資料夾內自動建立 `config.json`，再依需要修改帳號設定即可。
+
+## 疑難排解
+
+- **面板顯示「找不到憑證檔」**：確認 `config.json` 裡的 `config_dir`
+  跟你登入時設定的 `CLAUDE_CONFIG_DIR`（或預設的 `.claude`）路徑一致。
+- **面板顯示「請重新登入」**：那個帳號的憑證失效了，照上面步驟 2 用
+  對應的 `CLAUDE_CONFIG_DIR` 重新登入一次。
+- **面板顯示「被限流，稍後自動重試」**：屬正常保護機制，工具會自動
+  拉長更新間隔並重試，不用理它。
+- 想除錯的話，同資料夾會有 `widget_debug.log`，記錄了每次請求的簡要
+  結果（不含完整 token），有問題可以把內容貼給我，我再幫你調整程式。
+- 這個工具用的端點跟欄位名稱是從社群公開資料整理出來的（不是官方文件），
+  如果哪天 Anthropic 改了格式導致完全抓不到資料，把 `widget_debug.log`
+  的內容或畫面上的錯誤訊息貼給我，我可以幫你更新程式碼。
+
+## 檔案說明
+
+| 檔案 | 說明 |
+| --- | --- |
+| `src/widget.py` | 主程式 |
+| `config.example.json` | 可提交版本控制的設定範例 |
+| `config.json` | 本機帳號與顯示設定；首次啟動時產生，不提交 Git |
+| `requirements.txt` | Python 套件需求 |
+| `run_widget.bat` | 雙擊啟動用 |
+| `scripts/build_exe.bat` | 打包成獨立 exe 用（選用） |
+| `.gitignore` | 排除執行時設定、記錄與建置產物 |
